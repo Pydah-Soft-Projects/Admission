@@ -1761,6 +1761,8 @@ export const admissionAPI = {
     feeEntry?: 'no_entry' | 'has_entry' | string;
     /** Filter by stored admission quota label (e.g. `Convenor Quota`). */
     quota?: string;
+    /** Filter by qualification merit (`yes` | `no`). */
+    merit?: string;
   }) => {
     const queryParams = new URLSearchParams();
     if (params) {
@@ -1863,6 +1865,8 @@ export const admissionAPI = {
     source?: string;
     /** Filter by stored admission quota label (e.g. `Convenor Quota`). */
     quota?: string;
+    /** Filter by qualification merit (`yes` | `no`). */
+    merit?: string;
   }) => {
     const queryParams = new URLSearchParams();
     if (filters) {

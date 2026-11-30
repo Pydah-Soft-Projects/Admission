@@ -1233,6 +1233,7 @@ const CompletedAdmissionsPage = () => {
   );
 
   const handleExportExcel = async () => {
+    if (isExporting) return;
     try {
       setIsExporting(true);
       const blob = await admissionAPI.exportAdmissions({
@@ -1245,11 +1246,18 @@ const CompletedAdmissionsPage = () => {
         branchName: getBranchName(branchFilter) || undefined,
         source: sourceFilter || undefined,
         quota: quotaFilter || undefined,
+        merit: meritFilter === 'all' ? undefined : meritFilter,
         startDate: dateRange.from || undefined,
         endDate: statsThroughDate,
       });
 
-      const url = window.URL.createObjectURL(new Blob([blob]));
+      const excelBlob =
+        blob instanceof Blob
+          ? blob
+          : new Blob([blob], {
+              type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            });
+      const url = window.URL.createObjectURL(excelBlob);
       const link = document.createElement('a');
       link.href = url;
       const date = new Date().toISOString().split('T')[0];
@@ -1257,7 +1265,9 @@ const CompletedAdmissionsPage = () => {
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        window.URL.revokeObjectURL(url);
+      }, 60000);
       showToast.success('Excel export started successfully');
     } catch (error) {
       console.error('Error exporting admissions:', error);
@@ -1504,7 +1514,7 @@ const CompletedAdmissionsPage = () => {
 
   const headerContent = useMemo(
     () => (
-      <div className="flex flex-col items-end gap-0.5 text-right">
+      <div className="flex flex-col items-start gap-0.5 text-left">
         <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Admissions Desk</h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
           Through {statsThroughLabel}

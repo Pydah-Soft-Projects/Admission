@@ -709,7 +709,13 @@ export function PendingAdmissionsDownloadModal({
           : view === 'documents'
           ? await admissionAPI.exportPendingCertificates(exportFilters)
           : await admissionAPI.exportPendingCombined(exportFilters);
-      const url = window.URL.createObjectURL(new Blob([blob]));
+      const excelBlob =
+        blob instanceof Blob
+          ? blob
+          : new Blob([blob], {
+              type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            });
+      const url = window.URL.createObjectURL(excelBlob);
       const link = document.createElement('a');
       link.href = url;
       const date = new Date().toISOString().split('T')[0];
@@ -724,7 +730,9 @@ export function PendingAdmissionsDownloadModal({
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => {
+        window.URL.revokeObjectURL(url);
+      }, 60000);
       showToast.success(
         view === 'fee'
           ? 'Pending fees export started'

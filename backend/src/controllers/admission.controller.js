@@ -6007,6 +6007,7 @@ export const exportAdmissions = async (req, res) => {
       { header: 'Reservation (General)', key: 'reservationGeneral', width: 20 },
       { header: 'Reservation (Other)', key: 'reservationOther', width: 20 },
       { header: 'EWS', key: 'isEws', width: 10 },
+      { header: 'Merit', key: 'merit', width: 10 },
       { header: 'Status', key: 'status', width: 15 },
       { header: 'Total Fee (Min. Fee)', key: 'totalFee', width: 18 },
       { header: 'Total Paid', key: 'totalPaid', width: 15 },
@@ -6050,6 +6051,11 @@ export const exportAdmissions = async (req, res) => {
       const metMinimum =
         hasMinFee && totalPaid + FEE_UNPAID_TOLERANCE >= minimumFeeRequired;
 
+      const isMerit =
+        record.qualifications?.merit === true ||
+        record.qualification_merit === 1 ||
+        record.qualification_merit === true;
+
       const excelRow = worksheet.addRow({
         admissionNumber: record.admissionNumber,
         createdAt: record.createdAt ? new Date(record.createdAt).toLocaleString() : '',
@@ -6061,6 +6067,7 @@ export const exportAdmissions = async (req, res) => {
         reservationGeneral: record.reservation?.general || 'OC',
         reservationOther: reservationOther,
         isEws: record.reservation?.isEws ? 'Yes' : 'No',
+        merit: isMerit ? 'Yes' : 'No',
         status: record.status || '',
         totalFee,
         totalPaid,
