@@ -337,11 +337,13 @@ const IndividualLeadPage = () => {
       showToast.success('Lead created successfully');
       setFormState(initialFormState);
       setErrors({});
+      const currentUser = auth.getUser();
+      const isDataEntry = currentUser?.roleName === 'Data Entry User';
       const leadId = data?.data?._id || data?._id;
       if (leadId) {
         router.push(`/superadmin/leads/${leadId}`);
       } else {
-        router.push('/superadmin/leads');
+        router.push(isDataEntry ? '/superadmin/leads/individual' : '/superadmin/leads');
       }
     },
     onError: (error: any) => {

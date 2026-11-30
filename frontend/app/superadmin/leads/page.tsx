@@ -162,6 +162,10 @@ export default function LeadsPage() {
       router.push('/auth/login');
       return;
     }
+    if (currentUser.roleName === 'Data Entry User') {
+      router.push('/superadmin/leads/individual');
+      return;
+    }
     if (currentUser.roleName !== 'Super Admin' && currentUser.roleName !== 'Sub Super Admin') {
       router.push('/user/dashboard');
       return;

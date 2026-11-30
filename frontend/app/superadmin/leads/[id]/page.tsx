@@ -116,7 +116,8 @@ export default function LeadDetailPage() {
 
   // Get the appropriate leads page URL based on user role
   const getLeadsPageUrl = () => {
-    if (isSuperAdmin) return '/superadmin/leads';
+    if (isSuperAdmin || isSubSuperAdmin) return '/superadmin/leads';
+    if (user?.roleName === 'Data Entry User') return '/superadmin/leads/individual';
     if (isManager) return '/manager/leads';
     return '/user/dashboard'; // Regular users don't have a leads list page, redirect to dashboard
   };

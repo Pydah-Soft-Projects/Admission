@@ -100,18 +100,19 @@ export const getFirstAccessiblePage = (
     return '/superadmin/dashboard';
   }
 
+  if (roleName === 'Data Entry User') {
+    return '/superadmin/leads/individual';
+  }
+
   if (isEmployeeRole(roleName)) {
     return '/user/dashboard';
   }
 
   const perms = (permissions || {}) as Record<string, { access?: boolean }>;
 
+  if (perms.leads?.access) return '/superadmin/leads';
   if (perms.reports?.access) return '/superadmin/reports';
   if (perms.communications?.access) return '/superadmin/communications/templates';
-  if (perms.leads?.access) {
-    if (roleName === 'Data Entry User') return '/superadmin/leads/individual';
-    return '/superadmin/leads';
-  }
   if (perms.joining?.access) return '/superadmin/joining/confirmed';
   if (perms.payments?.access) return '/superadmin/payments/courses';
   if (perms.users?.access || perms.userManagement?.access) return '/superadmin/users';

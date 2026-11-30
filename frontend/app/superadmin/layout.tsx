@@ -293,9 +293,19 @@ export default function SuperAdminLayout({ children }: { children: ReactNode }) 
 
   const navItems = useMemo(() => {
     const isElevatedAdmin = currentUser?.roleName === 'Super Admin' || currentUser?.roleName === 'Sub Super Admin';
-    if (isElevatedAdmin) return BASE_NAV_ITEMS;
-    // For role-assigned users, hide the global overview analytics dashboard
-    return BASE_NAV_ITEMS.filter((item) => item.permissionKey !== DASHBOARD_PERMISSION_KEY);
+    let items = isElevatedAdmin
+      ? BASE_NAV_ITEMS
+      : BASE_NAV_ITEMS.filter((item) => item.permissionKey !== DASHBOARD_PERMISSION_KEY);
+
+    // For Data Entry User, the "Leads" link points directly to the lead creation desk
+    if (currentUser?.roleName === 'Data Entry User') {
+      items = items.map((item) =>
+        item.permissionKey === 'leads'
+          ? { ...item, href: '/superadmin/leads/individual' }
+          : item
+      );
+    }
+    return items;
   }, [currentUser]);
 
   // Route Access Guard: Redirect non-superadmin users away from modules they don't have permission for

@@ -363,8 +363,16 @@ const UserAddLeadPage = () => {
       showToast.success('Enquiry created and assigned successfully');
       setFormState(initialFormState);
       setErrors({});
+      const currentUser = auth.getUser();
+      const isDataEntry = currentUser?.roleName === 'Data Entry User';
       const leadId = data?.data?._id || data?._id;
-      if (leadId) {
+      if (isDataEntry) {
+        if (leadId) {
+          router.push(`/superadmin/leads/${leadId}`);
+        } else {
+          router.push('/superadmin/leads/individual');
+        }
+      } else if (leadId) {
         router.push(`/user/leads/${leadId}`);
       } else {
         router.push('/user/leads');

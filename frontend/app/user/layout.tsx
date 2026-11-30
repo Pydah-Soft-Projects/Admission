@@ -52,6 +52,11 @@ export default function UserLayout({ children }: { children: ReactNode }) {
       return;
     }
 
+    if (user.roleName === 'Data Entry User') {
+      router.replace('/superadmin/leads/individual');
+      return;
+    }
+
     if (!isEmployeeRole(user.roleName) && user.permissions && typeof user.permissions === 'object') {
       const hasSuperAdminModule = Object.entries(user.permissions).some(
         ([k, v]) =>
@@ -65,11 +70,6 @@ export default function UserLayout({ children }: { children: ReactNode }) {
         router.replace(dest);
         return;
       }
-    }
-
-    if (user.roleName === 'Data Entry User') {
-      router.replace('/superadmin/leads/individual');
-      return;
     }
 
     queueMicrotask(() => {
