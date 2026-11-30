@@ -1,7 +1,7 @@
 'use client';
 
 import type React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { courseAPI, formBuilderAPI, leadAPI } from '@/lib/api';
@@ -77,6 +77,7 @@ const requiredFields: Array<keyof LeadFormState> = [
 
 const IndividualLeadPage = () => {
   const router = useRouter();
+  const isSubmittingRef = useRef(false);
   const { setHeaderContent, clearHeaderContent } = useDashboardHeader();
   const [formState, setFormState] = useState<LeadFormState>(initialFormState);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -334,6 +335,7 @@ const IndividualLeadPage = () => {
       return leadAPI.create(payload);
     },
     onSuccess: (data: any) => {
+      isSubmittingRef.current = false;
       showToast.success('Lead created successfully');
       setFormState(initialFormState);
       setErrors({});
@@ -347,6 +349,7 @@ const IndividualLeadPage = () => {
       }
     },
     onError: (error: any) => {
+      isSubmittingRef.current = false;
       showToast.error(error.response?.data?.message || 'Unable to create lead');
     },
   });
@@ -431,7 +434,9 @@ const IndividualLeadPage = () => {
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (isSubmittingRef.current || createLeadMutation.isPending) return;
     if (!validate()) return;
+    isSubmittingRef.current = true;
     createLeadMutation.mutate();
   };
 
@@ -1068,7 +1073,12 @@ const IndividualLeadPage = () => {
               >
                 Reset
               </Button>
-              <Button type="submit" variant="primary" disabled={createLeadMutation.isPending}>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={createLeadMutation.isPending}
+                isLoading={createLeadMutation.isPending}
+              >
                 {createLeadMutation.isPending ? 'Saving…' : 'Create Lead'}
               </Button>
             </div>

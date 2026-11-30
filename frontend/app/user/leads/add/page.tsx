@@ -1,7 +1,7 @@
 'use client';
 
 import type React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { courseAPI, formBuilderAPI, leadAPI } from '@/lib/api';
@@ -84,6 +84,7 @@ const requiredFields: Array<keyof LeadFormState> = [
 
 const UserAddLeadPage = () => {
   const router = useRouter();
+  const isSubmittingRef = useRef(false);
   const { setHeaderContent, clearHeaderContent, setMobileTopBar, clearMobileTopBar } = useDashboardHeader();
   const [formState, setFormState] = useState<LeadFormState>(initialFormState);
 
@@ -360,6 +361,7 @@ const UserAddLeadPage = () => {
       return leadAPI.create(payload);
     },
     onSuccess: (data: any) => {
+      isSubmittingRef.current = false;
       showToast.success('Enquiry created and assigned successfully');
       setFormState(initialFormState);
       setErrors({});
@@ -379,6 +381,7 @@ const UserAddLeadPage = () => {
       }
     },
     onError: (error: any) => {
+      isSubmittingRef.current = false;
       showToast.error(error.response?.data?.message || 'Unable to create enquiry');
     },
   });
@@ -463,7 +466,9 @@ const UserAddLeadPage = () => {
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (isSubmittingRef.current || createLeadMutation.isPending) return;
     if (!validate()) return;
+    isSubmittingRef.current = true;
     createLeadMutation.mutate();
   };
 
@@ -1148,6 +1153,7 @@ const UserAddLeadPage = () => {
                 variant="primary" 
                 className="flex-1 sm:flex-initial text-xs sm:text-sm h-10 sm:h-11"
                 disabled={createLeadMutation.isPending}
+                isLoading={createLeadMutation.isPending}
               >
                 {createLeadMutation.isPending ? 'Saving…' : 'Create Enquiry'}
               </Button>
