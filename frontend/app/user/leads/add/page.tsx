@@ -360,27 +360,30 @@ const UserAddLeadPage = () => {
       };
       return leadAPI.create(payload);
     },
+    onMutate: () => {
+      showToast.dismiss();
+    },
     onSuccess: (data: any) => {
+      showToast.dismiss();
       isSubmittingRef.current = false;
       showToast.success('Enquiry created and assigned successfully');
       setFormState(initialFormState);
       setErrors({});
       const currentUser = auth.getUser();
       const isDataEntry = currentUser?.roleName === 'Data Entry User';
-      const leadId = data?.data?._id || data?._id;
       if (isDataEntry) {
-        if (leadId) {
-          router.push(`/superadmin/leads/${leadId}`);
-        } else {
-          router.push('/superadmin/leads/individual');
-        }
-      } else if (leadId) {
+        router.push('/superadmin/leads/individual');
+        return;
+      }
+      const leadId = data?.data?._id || data?._id;
+      if (leadId) {
         router.push(`/user/leads/${leadId}`);
       } else {
         router.push('/user/leads');
       }
     },
     onError: (error: any) => {
+      showToast.dismiss();
       isSubmittingRef.current = false;
       showToast.error(error.response?.data?.message || 'Unable to create enquiry');
     },

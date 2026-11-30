@@ -64,6 +64,8 @@ export interface User {
   previousRoleName?: string;
   isManager?: boolean;
   isActive: boolean;
+  hrmsActive?: boolean;
+  leftDate?: string | null;
   /** When false, User/Counsellor/Manager can only access Settings until they enable tracking */
   timeTrackingEnabled?: boolean;
   autoCallingEnabled?: boolean;

@@ -11,6 +11,11 @@ import {
   recordUserAuditLog,
 } from '../utils/recordUserAuditLog.js';
 import { mergeEffectivePermissions, resolveEffectivePermissions } from '../utils/role.util.js';
+import {
+  getHrmsEmployeeStatus,
+  isHrmsEmployeeLeftOrInactive,
+  resolveLeftDate,
+} from '../utils/hrmsEmployeeStatus.util.js';
 
 const VALID_ROLES = ['Super Admin', 'Sub Super Admin', 'Student Counselor', 'Data Entry User', 'PRO'];
 
@@ -125,8 +130,10 @@ export async function hydrateUserRowsFromHrms(formattedUsers, logContext = 'user
       const empNoOr = [];
       if (empNoStrings.length) empNoOr.push({ emp_no: { $in: empNoStrings } });
       if (empNoNumbers.length) empNoOr.push({ emp_no: { $in: empNoNumbers } });
+      const selectHrmsFields =
+        'emp_no division_id department_id employee_group_id designation_id dynamicFields is_active leftDate left_date';
       const hrmsEmployeesRaw = await Employee.find(empNoOr.length === 1 ? empNoOr[0] : { $or: empNoOr })
-        .select('emp_no division_id department_id employee_group_id designation_id dynamicFields');
+        .select(selectHrmsFields);
 
       for (const emp of hrmsEmployeesRaw || []) {
         if (emp?._id) empByMongoId.set(emp._id.toString(), emp);
@@ -136,7 +143,7 @@ export async function hydrateUserRowsFromHrms(formattedUsers, logContext = 'user
     if (hrmsIdStrings.length > 0) {
       const oids = hrmsIdStrings.map((id) => new mongoose.Types.ObjectId(id));
       const byIdRaw = await Employee.find({ _id: { $in: oids } })
-        .select('emp_no division_id department_id employee_group_id designation_id dynamicFields');
+        .select('emp_no division_id department_id employee_group_id designation_id dynamicFields is_active leftDate left_date');
       for (const emp of byIdRaw || []) {
         if (emp?._id) empByMongoId.set(emp._id.toString(), emp);
       }
@@ -169,11 +176,15 @@ export async function hydrateUserRowsFromHrms(formattedUsers, logContext = 'user
         hrmsEmployees.map(async (emp) => {
           const org = await resolveHrmsOrgNamesFindById(emp, Division, Department, Group);
           const designation = extractHrmsDesignationName(emp, desigMap);
+          const status = getHrmsEmployeeStatus(emp);
           return {
             emp,
             org: {
               ...org,
               designation,
+              hrmsActive: status.hrmsActive,
+              leftDate: status.leftDate,
+              isLeftOrInactive: status.isLeftOrInactive,
             },
           };
         })
@@ -206,6 +217,8 @@ export async function hydrateUserRowsFromHrms(formattedUsers, logContext = 'user
         if (normKey && normKey !== rawKey) hrmsMap[normKey] = org;
       }
 
+      const usersToDeactivate = [];
+
       formattedUsers.forEach((user) => {
         const rawKey = user.emp_no != null ? String(user.emp_no).trim() : '';
         const normKey = normalizeEmpNoKey(user.emp_no);
@@ -226,8 +239,39 @@ export async function hydrateUserRowsFromHrms(formattedUsers, logContext = 'user
           if (hrmsRow.designation) {
             user.designation = hrmsRow.designation;
           }
+          if (hrmsRow.hrmsActive !== undefined) {
+            user.hrmsActive = hrmsRow.hrmsActive;
+          }
+          if (hrmsRow.leftDate !== undefined) {
+            user.leftDate = hrmsRow.leftDate;
+          }
+          if (hrmsRow.isLeftOrInactive) {
+            user.isActive = false;
+            user.is_active = 0;
+            const uid = user.id || user._id;
+            if (uid) {
+              usersToDeactivate.push(uid);
+            }
+          }
         }
       });
+
+      if (usersToDeactivate.length > 0) {
+        try {
+          const pool = getPool();
+          const placeholders = usersToDeactivate.map(() => '?').join(',');
+          await pool.execute(
+            `UPDATE users SET is_active = 0, updated_at = NOW() WHERE id IN (${placeholders}) AND is_active != 0`,
+            usersToDeactivate
+          );
+          console.log(
+            `[HRMS Hydration] Automatically deactivated ${usersToDeactivate.length} departed user(s) in MySQL:`,
+            usersToDeactivate
+          );
+        } catch (dbErr) {
+          console.error('[HRMS Hydration] Error auto-deactivating departed users in MySQL:', dbErr.message);
+        }
+      }
     }
   } catch (hrmsError) {
     console.error(`HRMS hydration error (${logContext}):`, hrmsError);
@@ -283,7 +327,7 @@ export async function fetchHrmsEmployeeMetaByLink({ hrms_id, emp_no }, logContex
       hrmsConn.model('designations', new hrmsConn.base.Schema({}, { strict: false }));
 
     const selectFields =
-      'emp_no employee_name division_id department_id employee_group_id designation_id dynamicFields';
+      'emp_no employee_name division_id department_id employee_group_id designation_id dynamicFields is_active leftDate left_date';
 
     let employee = null;
     if (hrmsIdStr && mongoose.Types.ObjectId.isValid(hrmsIdStr)) {
@@ -320,6 +364,7 @@ export async function fetchHrmsEmployeeMetaByLink({ hrms_id, emp_no }, logContex
 
     const org = await resolveHrmsOrgNamesFindById(employee, Division, Department, Group);
     const designation = await resolveHrmsDesignationForEmployee(employee, Designation, desigMap);
+    const status = getHrmsEmployeeStatus(employee);
 
     return {
       hrms_id: employee._id ? String(employee._id) : hrmsIdStr || null,
@@ -329,6 +374,9 @@ export async function fetchHrmsEmployeeMetaByLink({ hrms_id, emp_no }, logContex
       department: formatHrmsDepartmentLabel(org.department),
       group: org.group,
       designation,
+      hrmsActive: status.hrmsActive,
+      leftDate: status.leftDate,
+      isLeftOrInactive: status.isLeftOrInactive,
     };
   } catch (hrmsError) {
     console.error(`HRMS employee meta error (${logContext}):`, hrmsError);
@@ -734,6 +782,7 @@ export const getUser = async (req, res) => {
     }
 
     const user = formatUser(users[0]);
+    await hydrateUserRowsFromHrms([user], 'getUser');
     user.permissions = await resolveEffectivePermissions(pool, user.roleName, user.permissions);
 
     // If manager (not admin), check if the requested user is in their team
@@ -873,6 +922,7 @@ export const createUser = async (req, res) => {
     );
 
     const user = formatUser(users[0]);
+    await hydrateUserRowsFromHrms([user], 'getUser');
     user.permissions = await resolveEffectivePermissions(pool, user.roleName, user.permissions);
     const actorId = req.user?.id || req.user?._id || null;
     const actorName = req.user?.name || null;

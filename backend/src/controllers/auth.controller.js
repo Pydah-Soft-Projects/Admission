@@ -7,6 +7,11 @@ import { sendEmail } from '../services/unifiedEmail.service.js';
 import axios from 'axios';
 import { connectHRMS } from '../config-mongo/hrms.js';
 import { matchHrmsEmployeePassword } from '../utils/employeePasswordAuth.util.js';
+import {
+  findHrmsEmployeeRecord,
+  isHrmsEmployeeLeftOrInactive,
+  syncDeactivateUserIfLeft,
+} from '../utils/hrmsEmployeeStatus.util.js';
 import { recordUserLoginLog } from '../utils/recordUserLoginLog.js';
 import { resolveEffectivePermissions } from '../utils/role.util.js';
 
@@ -211,6 +216,22 @@ export const login = async (req, res) => {
 
       try {
         const hrmsConn = await connectHRMS();
+
+        // Check if employee has left or is inactive in HRMS
+        const empDoc = await findHrmsEmployeeRecord(hrmsConn, {
+          emp_no: userData.emp_no,
+          hrms_id: userData.hrms_id,
+        });
+
+        if (empDoc && isHrmsEmployeeLeftOrInactive(empDoc)) {
+          await syncDeactivateUserIfLeft(pool, userData.id, empDoc);
+          return errorResponse(
+            res,
+            'Your account has been deactivated via HRMS. Please contact HR.',
+            403
+          );
+        }
+
         const hrmsResult = await matchHrmsEmployeePassword(hrmsConn, {
           plainPassword: password,
           emp_no: userData.emp_no,
@@ -324,6 +345,32 @@ export const getMe = async (req, res) => {
     }
 
     const userData = users[0];
+
+    // Check if user has left or is deactivated in HRMS
+    const hasEmployeeLink =
+      (userData.emp_no != null && String(userData.emp_no).trim() !== '') ||
+      (userData.hrms_id != null && String(userData.hrms_id).trim() !== '');
+
+    if (hasEmployeeLink) {
+      try {
+        const hrmsConn = await connectHRMS();
+        const empDoc = await findHrmsEmployeeRecord(hrmsConn, {
+          emp_no: userData.emp_no,
+          hrms_id: userData.hrms_id,
+        });
+
+        if (empDoc && isHrmsEmployeeLeftOrInactive(empDoc)) {
+          await syncDeactivateUserIfLeft(pool, userData.id, empDoc);
+          return errorResponse(
+            res,
+            'Your account has been deactivated via HRMS. Please contact HR.',
+            403
+          );
+        }
+      } catch (hrmsErr) {
+        console.error('[getMe] HRMS verification error:', hrmsErr?.message || hrmsErr);
+      }
+    }
 
     // Format user object to match expected structure (camelCase) with dynamic effective permissions
     const permissions = await resolveEffectivePermissions(pool, userData.role_name, userData.permissions);
@@ -466,6 +513,32 @@ export const createSSOSession = async (req, res) => {
     }
 
     const userData = users[0];
+
+    // Check if user has left or is deactivated in HRMS
+    const hasEmployeeLink =
+      (userData.emp_no != null && String(userData.emp_no).trim() !== '') ||
+      (userData.hrms_id != null && String(userData.hrms_id).trim() !== '');
+
+    if (hasEmployeeLink) {
+      try {
+        const hrmsConn = await connectHRMS();
+        const empDoc = await findHrmsEmployeeRecord(hrmsConn, {
+          emp_no: userData.emp_no,
+          hrms_id: userData.hrms_id,
+        });
+
+        if (empDoc && isHrmsEmployeeLeftOrInactive(empDoc)) {
+          await syncDeactivateUserIfLeft(pool, userData.id, empDoc);
+          return errorResponse(
+            res,
+            'Your account has been deactivated via HRMS. Please contact HR.',
+            403
+          );
+        }
+      } catch (hrmsErr) {
+        console.error('[getMe] HRMS verification error:', hrmsErr?.message || hrmsErr);
+      }
+    }
 
     // Format user object to match expected structure (camelCase) with dynamic effective permissions
     const permissions = await resolveEffectivePermissions(pool, userData.role_name, userData.permissions);

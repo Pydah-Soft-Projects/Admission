@@ -20,5 +20,8 @@ export const showToast = {
   loading: (message: string) => {
     return toast.loading(message);
   },
+  dismiss: () => {
+    toast.dismiss();
+  },
 };
 

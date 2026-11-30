@@ -14,11 +14,16 @@
  *   node src/scripts-sql/sync-users-hrms-meta.js --apply
  */
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import mongoose from 'mongoose';
 import { getPool, closeDB } from '../config-sql/database.js';
 import { connectHRMS } from '../config-mongo/hrms.js';
 import { fetchHrmsEmployeeMetaByLink } from '../controllers/user.controller.js';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 dotenv.config();
 
 const ROLES_WITH_DESIGNATION = new Set(['Student Counselor', 'Data Entry User', 'PRO']);
@@ -147,10 +152,11 @@ async function main() {
     });
   }
 
-  console.log(`Will update: ${planned.length}`);
-  console.log(`Skipped: ${skipped.length}\n`);
+  console.log(`Will update metadata: ${planned.length}`);
+  console.log(`Skipped metadata updates: ${skipped.length}\n`);
 
   if (planned.length) {
+    console.log('--- Planned Metadata Updates ---');
     console.table(
       planned.slice(0, 30).map((p) => ({
         name: p.name,
@@ -165,6 +171,37 @@ async function main() {
     }
   }
 
+  // Check active linked users for HRMS deactivations (leftDate or inactive in HRMS)
+  console.log('\n--- Checking HRMS Deactivation Status for Active Users ---');
+  const deactivations = [];
+  const linkedActiveUsers = (users || []).filter(
+    (row) =>
+      (row.hrms_id != null && String(row.hrms_id).trim() !== '') ||
+      (row.emp_no != null && String(row.emp_no).trim() !== '')
+  );
+
+  for (const row of linkedActiveUsers) {
+    const meta = await fetchHrmsEmployeeMetaByLink(
+      { hrms_id: row.hrms_id, emp_no: row.emp_no },
+      'sync-deactivations'
+    );
+    if (meta && meta.isLeftOrInactive) {
+      deactivations.push({
+        id: row.id,
+        name: row.name,
+        role: row.role_name,
+        emp_no: row.emp_no || meta.emp_no,
+        leftDate: meta.leftDate ? meta.leftDate.slice(0, 10) : 'N/A',
+        reason: meta.leftDate ? 'leftDate <= today' : 'is_active = false',
+      });
+    }
+  }
+
+  console.log(`Departed/Inactive HRMS users to deactivate: ${deactivations.length}`);
+  if (deactivations.length) {
+    console.table(deactivations);
+  }
+
   if (!apply) {
     console.log('\nDry-run only. Re-run with --apply to write changes.\n');
     await closeDB();
@@ -172,7 +209,7 @@ async function main() {
     return;
   }
 
-  let applied = 0;
+  let appliedMeta = 0;
   for (const p of planned) {
     await pool.execute(
       `UPDATE users
@@ -185,10 +222,20 @@ async function main() {
         p.id,
       ]
     );
-    applied += 1;
+    appliedMeta += 1;
   }
 
-  console.log(`\nApplied updates: ${applied}\n`);
+  let appliedDeactivations = 0;
+  for (const d of deactivations) {
+    await pool.execute(
+      `UPDATE users SET is_active = 0, updated_at = NOW() WHERE id = ? AND is_active != 0`,
+      [d.id]
+    );
+    appliedDeactivations += 1;
+  }
+
+  console.log(`\nApplied metadata updates: ${appliedMeta}`);
+  console.log(`Applied deactivations: ${appliedDeactivations}\n`);
   await closeDB();
   await mongoose.disconnect();
 }

@@ -13,6 +13,7 @@ import {
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
+import { auth } from '@/lib/auth';
 import { showToast } from '@/lib/toast';
 import { useDashboardHeader } from '@/components/layout/DashboardShell';
 import { LeadUploadData } from '@/types';
@@ -334,21 +335,31 @@ const IndividualLeadPage = () => {
       };
       return leadAPI.create(payload);
     },
+    onMutate: () => {
+      showToast.dismiss();
+    },
     onSuccess: (data: any) => {
+      showToast.dismiss();
       isSubmittingRef.current = false;
       showToast.success('Lead created successfully');
       setFormState(initialFormState);
       setErrors({});
       const currentUser = auth.getUser();
       const isDataEntry = currentUser?.roleName === 'Data Entry User';
+      if (isDataEntry) {
+        // Data Entry users should stay on individual lead desk to enter more leads
+        router.push('/superadmin/leads/individual');
+        return;
+      }
       const leadId = data?.data?._id || data?._id;
       if (leadId) {
         router.push(`/superadmin/leads/${leadId}`);
       } else {
-        router.push(isDataEntry ? '/superadmin/leads/individual' : '/superadmin/leads');
+        router.push('/superadmin/leads');
       }
     },
     onError: (error: any) => {
+      showToast.dismiss();
       isSubmittingRef.current = false;
       showToast.error(error.response?.data?.message || 'Unable to create lead');
     },
@@ -437,6 +448,7 @@ const IndividualLeadPage = () => {
     if (isSubmittingRef.current || createLeadMutation.isPending) return;
     if (!validate()) return;
     isSubmittingRef.current = true;
+    showToast.dismiss();
     createLeadMutation.mutate();
   };
 

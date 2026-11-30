@@ -10,6 +10,7 @@ import { warmupTransportMongo } from './config-mongo/transport.js';
 import { warmupHostelMongo } from './config-mongo/hostel.js';
 import { initLeadReclaimer } from './services/leadReclaimer.service.js';
 import { initAdmissionPendingFeeDocsSmsScheduler } from './services/admissionPendingFeeDocsSmsScheduler.service.js';
+import { initHrmsUserSyncScheduler } from './services/hrmsUserSync.service.js';
 import { resumeRunningSmsBulkJobsOnStartup } from './services/smsBulkJob.service.js';
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
@@ -93,6 +94,8 @@ initLeadReclaimer();
 initAdmissionPendingFeeDocsSmsScheduler().catch((e) =>
   console.error('[Admission Pending SMS Scheduler] startup failed:', e?.message || e)
 );
+// HRMS user status synchronization (auto-deactivates departed employees based on left date / HRMS status)
+initHrmsUserSyncScheduler();
 
 const PORT = process.env.PORT || 5000;
 
