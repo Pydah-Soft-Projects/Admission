@@ -1529,6 +1529,13 @@ export const persistAdmissionReference1WithHistory = async (
   }
   const result = await persistAdmissionReference1(pool, admissionId, reference1, userId);
   if (result.changed) {
+    const refChanges = [
+      {
+        field: 'Reference',
+        old: result.previous || '—',
+        new: result.next || '—',
+      },
+    ];
     await appendAdmissionApplicationEditHistory(pool, {
       admissionId,
       leadId: result.leadId,
@@ -1536,7 +1543,10 @@ export const persistAdmissionReference1WithHistory = async (
       userName: user?.name,
       kind: 'reference_change',
       title: 'Reference updated',
-      description: 'Admission reference changed',
+      description: formatFieldChangesSummary(refChanges),
+      changes: refChanges,
+      referenceFrom: result.previous || null,
+      referenceTo: result.next || null,
     });
   }
   return result;
@@ -1544,7 +1554,7 @@ export const persistAdmissionReference1WithHistory = async (
 
 export const persistAdmissionRemarks = async (pool, admissionId, remarks, userId) => {
   const [admRows] = await pool.execute(
-    'SELECT id FROM admissions WHERE id = ? LIMIT 1',
+    'SELECT id, remarks FROM admissions WHERE id = ? LIMIT 1',
     [admissionId]
   );
   if (!admRows.length) {
@@ -1552,6 +1562,9 @@ export const persistAdmissionRemarks = async (pool, admissionId, remarks, userId
     err.statusCode = 404;
     throw err;
   }
+
+  const previous = String(admRows[0].remarks ?? '').trim();
+  const next = String(remarks ?? '').trim();
 
   await pool.execute(
     `UPDATE admissions SET
@@ -1561,6 +1574,8 @@ export const persistAdmissionRemarks = async (pool, admissionId, remarks, userId
      WHERE id = ?`,
     [String(remarks ?? ''), userId || null, admissionId]
   );
+
+  return { previous, next, changed: previous !== next };
 };
 
 /**
@@ -4732,7 +4747,12 @@ export const patchAdmissionRemarksById = async (req, res) => {
     }
 
     const pool = getPool();
-    await persistAdmissionRemarks(pool, admissionId, req.body.remarks, req.user?.id);
+    const remarksResult = await persistAdmissionRemarks(
+      pool,
+      admissionId,
+      req.body.remarks,
+      req.user?.id
+    );
 
     const [updated] = await pool.execute('SELECT * FROM admissions WHERE id = ?', [admissionId]);
     const formattedAdmission = await formatAdmission(updated[0], pool);
@@ -4758,15 +4778,25 @@ export const patchAdmissionRemarksById = async (req, res) => {
       }
     }
 
-    await appendAdmissionApplicationEditHistory(pool, {
-      admissionId,
-      leadId: formattedAdmission.leadId,
-      userId: req.user.id,
-      userName: req.user.name,
-      kind: 'update',
-      title: 'Remarks updated',
-      description: 'Admission remarks changed',
-    });
+    if (remarksResult.changed) {
+      const remarkChanges = [
+        {
+          field: 'Remarks',
+          old: remarksResult.previous || '—',
+          new: remarksResult.next || '—',
+        },
+      ];
+      await appendAdmissionApplicationEditHistory(pool, {
+        admissionId,
+        leadId: formattedAdmission.leadId,
+        userId: req.user.id,
+        userName: req.user.name,
+        kind: 'update',
+        title: 'Remarks updated',
+        description: formatFieldChangesSummary(remarkChanges),
+        changes: remarkChanges,
+      });
+    }
 
     return successResponse(res, formattedAdmission, 'Admission remarks updated successfully', 200);
   } catch (error) {
@@ -4811,8 +4841,15 @@ export const patchAdmissionPhaseById = async (req, res) => {
     const formattedAdmission = await formatAdmission(updated[0], pool);
 
     if (result.changed) {
-      const fromLabel = result.previous ? `Phase ${result.previous}` : '(empty)';
-      const toLabel = result.next ? `Phase ${result.next}` : '(empty)';
+      const fromLabel = result.previous ? `Phase ${result.previous}` : '—';
+      const toLabel = result.next ? `Phase ${result.next}` : '—';
+      const phaseChanges = [
+        {
+          field: 'Admission Phase',
+          old: fromLabel,
+          new: toLabel,
+        },
+      ];
       await appendAdmissionApplicationEditHistory(pool, {
         admissionId,
         leadId: formattedAdmission.leadId,
@@ -4821,6 +4858,7 @@ export const patchAdmissionPhaseById = async (req, res) => {
         kind: 'update',
         title: 'Admission phase updated',
         description: `${fromLabel} → ${toLabel}`,
+        changes: phaseChanges,
       });
     }
 

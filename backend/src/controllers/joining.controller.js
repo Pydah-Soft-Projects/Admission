@@ -3424,6 +3424,42 @@ export const patchJoiningStepTwo = async (req, res) => {
           syncError?.message || syncError
         );
       }
+
+      const stepTwoPayload = {
+        ...(hasDocuments ? { documents: body.documents } : {}),
+        ...(Object.keys(patchReg).length > 0 ? { registrationFormData: mergedExtras } : {}),
+        ...(hasStudentFees ? { studentFeeDetails: rawFees } : {}),
+      };
+      const fieldChanges = computeApplicationFieldChanges(adm, stepTwoPayload);
+      const changeSummary = formatFieldChangesSummary(fieldChanges);
+      const historyTitle =
+        fieldChanges.length > 0
+          ? `Application updated (${fieldChanges.length} field${fieldChanges.length === 1 ? '' : 's'})`
+          : 'Certificate & fee details saved';
+      const historyDesc = changeSummary || 'Certificate checklist and fee details saved';
+
+      if (resolvedLeadIdForFeeMirror && fieldChanges.length > 0) {
+        await recordActivity({
+          leadId: resolvedLeadIdForFeeMirror,
+          userId: req.user.id,
+          title: historyTitle,
+          description: historyDesc,
+          statusFrom: joining.status,
+          statusTo: joining.status,
+          changes: fieldChanges,
+        });
+      }
+
+      await appendAdmissionApplicationEditHistory(pool, {
+        admissionId: adm.id,
+        leadId: resolvedLeadIdForFeeMirror,
+        userId: req.user.id,
+        userName: req.user?.name,
+        kind: 'update',
+        title: historyTitle,
+        description: historyDesc,
+        changes: fieldChanges,
+      });
     }
 
     let formattedJoining;

@@ -275,6 +275,11 @@ const FIELD_DEFINITIONS = [
     next: (p) => p.documents?.inter ?? p.document_inter,
   },
   {
+    label: 'Doc: UG/PG CMM',
+    prev: (r) => r.document_ug_pg_cmm,
+    next: (p) => p.documents?.ugPgCmm ?? p.document_ug_pg_cmm,
+  },
+  {
     label: 'Doc: Transfer Certificate',
     prev: (r) => r.document_transfer_certificate,
     next: (p) => p.documents?.transferCertificate ?? p.document_transfer_certificate,
@@ -335,7 +340,12 @@ const FIELD_DEFINITIONS = [
     next: (p) => p.documents?.rationCard ?? p.document_ration_card,
   },
 
-  // Reference & Phase
+  // Reference & Phase & Remarks
+  {
+    label: 'Remarks',
+    prev: (r) => r.remarks,
+    next: (p) => p.remarks,
+  },
   {
     label: 'Reference',
     prev: (r) => {
@@ -424,6 +434,130 @@ export const computeApplicationFieldChanges = (previousRow, nextPayload) => {
           new: nextDisplay,
         });
       }
+    }
+  }
+
+  // Also check custom registrationFormData (_joiningRegistrationExtras) fields
+  const prevExtras =
+    prevLeadData?._joiningRegistrationExtras &&
+    typeof prevLeadData._joiningRegistrationExtras === 'object'
+      ? prevLeadData._joiningRegistrationExtras
+      : {};
+  const nextExtras =
+    nextPayload.registrationFormData && typeof nextPayload.registrationFormData === 'object'
+      ? nextPayload.registrationFormData
+      : nextPayload._joiningRegistrationExtras &&
+          typeof nextPayload._joiningRegistrationExtras === 'object'
+        ? nextPayload._joiningRegistrationExtras
+        : null;
+
+  const IGNORED_EXTRA_KEYS = new Set([
+    'certificate_checklist',
+    'student_name',
+    'student_phone',
+    'student_gender',
+    'student_date_of_birth',
+    'student_notes',
+    'student_aadhaar_number',
+    'father_name',
+    'father_phone',
+    'father_aadhaar_number',
+    'father_occupation',
+    'mother_name',
+    'mother_phone',
+    'mother_aadhaar_number',
+    'mother_occupation',
+    'preferred_mobile_number',
+    'address_door_street',
+    'address_landmark',
+    'address_village_city',
+    'address_mandal',
+    'address_district',
+    'address_pin_code',
+    'address_state',
+    'course',
+    'branch',
+    'quota',
+  ]);
+
+  const formatExtraLabel = (key) =>
+    String(key || '')
+      .replace(/_/g, ' ')
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+  const isPhotoLike = (key, val) =>
+    /photo|picture|portrait|image/i.test(key) ||
+    (typeof val === 'string' && val.startsWith('data:image/'));
+
+  const summarizeExtraVal = (key, val) => {
+    if (val === null || val === undefined || val === '') return '';
+    if (key === 'transport_details' && typeof val === 'object') {
+      const acc = String(val.accommodationType || '').trim();
+      const yr = String(val.academicYear || '').trim();
+      return acc ? `${acc}${yr ? ` (${yr})` : ''}` : '';
+    }
+    if (typeof val === 'object') {
+      try {
+        return JSON.stringify(val);
+      } catch {
+        return '';
+      }
+    }
+    return normalizeText(val);
+  };
+
+  if (nextExtras) {
+    for (const key of Object.keys(nextExtras)) {
+      if (IGNORED_EXTRA_KEYS.has(key)) continue;
+      const rawPrev = prevExtras[key];
+      const rawNext = nextExtras[key];
+
+      if (isPhotoLike(key, rawNext) || isPhotoLike(key, rawPrev)) {
+        const prevStr = typeof rawPrev === 'string' ? rawPrev : '';
+        const nextStr = typeof rawNext === 'string' ? rawNext : '';
+        if (prevStr !== nextStr && (prevStr || nextStr)) {
+          changes.push({
+            field: formatExtraLabel(key),
+            old: prevStr ? 'Previous photo' : '—',
+            new: nextStr ? 'Updated photo' : '—',
+          });
+        }
+        continue;
+      }
+
+      const prevDisp = summarizeExtraVal(key, rawPrev);
+      const nextDisp = summarizeExtraVal(key, rawNext);
+      if (prevDisp !== nextDisp) {
+        changes.push({
+          field: formatExtraLabel(key),
+          old: prevDisp || '—',
+          new: nextDisp || '—',
+        });
+      }
+    }
+  }
+
+  // Also check studentFeeDetails changes when provided
+  if (Object.prototype.hasOwnProperty.call(nextPayload, 'studentFeeDetails')) {
+    const formatFeeSummary = (fees) => {
+      if (!fees || typeof fees !== 'object') return '';
+      const lines = Array.isArray(fees.lines) ? fees.lines : [];
+      const batch = fees.batch ? `Batch ${fees.batch}` : '';
+      if (lines.length === 0 && !batch) return '';
+      const total = lines.reduce((sum, l) => sum + (Number(l?.amount) || 0), 0);
+      const parts = [];
+      if (batch) parts.push(batch);
+      if (lines.length > 0) parts.push(`${lines.length} line${lines.length === 1 ? '' : 's'} (₹${total})`);
+      return parts.join(', ');
+    };
+    const prevFeeStr = formatFeeSummary(prevLeadData?._joiningStudentFeeDetails);
+    const nextFeeStr = formatFeeSummary(nextPayload.studentFeeDetails);
+    if (prevFeeStr !== nextFeeStr) {
+      changes.push({
+        field: 'Student Fee Details',
+        old: prevFeeStr || '—',
+        new: nextFeeStr || '—',
+      });
     }
   }
 
