@@ -1,4 +1,6 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+import { getApiBaseUrl } from './runtimeUrls';
+
+const getBaseUrl = () => getApiBaseUrl();
 
 export type JoiningPublicBootstrapData = {
   joining: unknown;
@@ -30,7 +32,7 @@ const publicJoiningQuery = (token: string) =>
 
 export const joiningPublicApi = {
   getBootstrap: async (token: string) => {
-    const res = await fetch(`${API_BASE_URL}/joinings/public?${publicJoiningQuery(token)}`, {
+    const res = await fetch(`${getBaseUrl()}/joinings/public?${publicJoiningQuery(token)}`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
@@ -38,7 +40,7 @@ export const joiningPublicApi = {
   },
 
   saveDraft: async (token: string, data: unknown) => {
-    const res = await fetch(`${API_BASE_URL}/joinings/public?${publicJoiningQuery(token)}`, {
+    const res = await fetch(`${getBaseUrl()}/joinings/public?${publicJoiningQuery(token)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(data ?? {}),
@@ -47,7 +49,7 @@ export const joiningPublicApi = {
   },
 
   submit: async (token: string, routeKey?: string) => {
-    const res = await fetch(`${API_BASE_URL}/joinings/public/submit?${publicJoiningQuery(token)}`, {
+    const res = await fetch(`${getBaseUrl()}/joinings/public/submit?${publicJoiningQuery(token)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(routeKey ? { routeKey } : {}),

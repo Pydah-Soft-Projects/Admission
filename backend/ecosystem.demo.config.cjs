@@ -1,0 +1,21 @@
+module.exports = {
+  apps: [
+    {
+      name: 'adm-backend-demo',
+      script: 'src/server.js',
+      node_args: '--env-file=.env.demo',
+      cwd: './',
+      instances: 1,
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '1G',
+      env: {
+        NODE_ENV: 'production',
+        PORT: 5001,
+      },
+      error_file: './logs/demo-backend-error.log',
+      out_file: './logs/demo-backend-out.log',
+      log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
+    },
+  ],
+};

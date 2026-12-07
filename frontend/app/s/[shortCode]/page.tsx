@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import { getApiBaseUrl } from '@/lib/runtimeUrls';
 
 export default function ShortUrlRedirectPage() {
   const params = useParams();
@@ -21,7 +22,7 @@ export default function ShortUrlRedirectPage() {
 
       try {
         // Redirect to backend API which will handle the redirect
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+        const apiUrl = getApiBaseUrl();
         const redirectUrl = `${apiUrl}/utm/redirect/${shortCode}`;
         
         // Redirect to backend endpoint which will redirect to the original URL

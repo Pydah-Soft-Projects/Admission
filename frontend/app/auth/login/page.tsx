@@ -9,6 +9,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { Home, Eye, EyeOff } from 'lucide-react';
 import { authAPI, CRM_FRONTEND_URL } from '@/lib/api';
+import { getApiBaseUrl } from '@/lib/runtimeUrls';
 import { auth } from '@/lib/auth';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
@@ -193,7 +194,7 @@ function LoginPageContent() {
       const serverMessage = errAxios.response?.data?.message;
       let errorMessage: string;
       if (status === 404) {
-        const baseUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+        const baseUrl = getApiBaseUrl();
         errorMessage = `Backend not reachable (404). Ensure the admissions API is running at ${baseUrl}. Start it with: cd backend-admission && npm run dev`;
       } else if (serverMessage) {
         errorMessage = serverMessage;

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import Cookies from 'js-cookie';
+import { getApiBaseUrl } from './runtimeUrls';
 import type {
   JoiningStatus,
   LeadUpdatePayload,
@@ -22,9 +23,8 @@ export type SmsBulkJobReportContext = {
   _truncated?: boolean;
 };
 
-// API Base URL - MUST be set on the host (e.g. Vercel → Environment Variables).
-// If unset in production, the bundle defaults to localhost and API calls fail from real users' browsers.
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+// API Base URL - resolved dynamically via runtimeUrls.ts so one build works on prod & demo domains
+const API_BASE_URL = getApiBaseUrl();
 
 if (typeof window !== 'undefined') {
   const host = window.location.hostname;
@@ -50,9 +50,12 @@ const api = axios.create({
   },
 });
 
-// Request interceptor to add token
+// Request interceptor to add token and ensure runtime baseURL in browser
 api.interceptors.request.use(
   (config) => {
+    if (typeof window !== 'undefined') {
+      config.baseURL = getApiBaseUrl();
+    }
     const token = Cookies.get('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
