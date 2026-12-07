@@ -1,11 +1,14 @@
+const path = require('path');
+
 module.exports = {
   apps: [
     {
       name: 'adm-backend-demo',
       script: 'src/server.js',
-      node_args: '--env-file=.env.demo',
-      cwd: './',
+      cwd: __dirname,
+      exec_mode: 'fork',
       instances: 1,
+      node_args: `--env-file=${path.join(__dirname, '.env.demo')}`,
       autorestart: true,
       watch: false,
       max_memory_restart: '1G',
