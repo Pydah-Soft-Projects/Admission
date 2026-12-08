@@ -1736,6 +1736,10 @@ export const persistAdmissionRegistrationSidecar = async (pool, admissionId, pay
   if (portraits.studentPhoto) {
     admPortraitFields.push('student_photo = ?');
     admPortraitParams.push(portraits.studentPhoto);
+    admNextLd.studentInfo = {
+      ...(admLd.studentInfo && typeof admLd.studentInfo === 'object' ? admLd.studentInfo : {}),
+      photo: portraits.studentPhoto,
+    };
   }
   if (portraits.fatherPhoto) {
     admPortraitFields.push('father_photo = ?');
@@ -1791,6 +1795,10 @@ export const persistAdmissionRegistrationSidecar = async (pool, admissionId, pay
   if (jPortraits.studentPhoto) {
     jPortraitFields.push('student_photo = ?');
     jPortraitParams.push(jPortraits.studentPhoto);
+    jNextLd.studentInfo = {
+      ...(jLd.studentInfo && typeof jLd.studentInfo === 'object' ? jLd.studentInfo : {}),
+      photo: jPortraits.studentPhoto,
+    };
   }
   if (jPortraits.fatherPhoto) {
     jPortraitFields.push('father_photo = ?');

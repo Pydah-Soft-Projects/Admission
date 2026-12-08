@@ -92,6 +92,36 @@ const normalizeJoiningDocumentStatus = (value) => {
   return normalized === 'received' ? 'received' : 'pending';
 };
 
+const deriveDocumentColumnUpdatesFromChecklist = (checklist) => {
+  if (!checklist || typeof checklist !== 'object') return {};
+  const updates = {};
+  const setIfMatched = (col, val) => {
+    const status =
+      typeof val === 'object' && val !== null
+        ? String(val.status ?? '').trim().toLowerCase()
+        : String(val ?? '').trim().toLowerCase();
+    if (status !== 'received' && status !== 'pending') return;
+    if (status === 'received' || updates[col] === undefined) {
+      updates[col] = status;
+    }
+  };
+  for (const [rawKey, val] of Object.entries(checklist)) {
+    const k = String(rawKey || '').toLowerCase();
+    if (k.includes('transfer') || /(?:^|_)tc(?:$|_)/.test(k)) {
+      setIfMatched('document_transfer_certificate', val);
+    } else if (k.includes('study')) {
+      setIfMatched('document_study_certificate', val);
+    } else if (k.includes('ssc') || k.includes('10th')) {
+      setIfMatched('document_ssc', val);
+    } else if (k.includes('inter') || k.includes('diploma')) {
+      setIfMatched('document_inter', val);
+    } else if (k.includes('photo')) {
+      setIfMatched('document_photos', val);
+    }
+  }
+  return updates;
+};
+
 /** Ordered SQL values for joinings/admissions `document_*` columns. */
 const joiningDocumentsToSqlParams = (documents) => {
   const docs = documents && typeof documents === 'object' ? documents : {};
@@ -3242,9 +3272,18 @@ export const patchJoiningStepTwo = async (req, res) => {
       }
     }
 
+    const portraitsFromMerged = extractPortraitPhotosFromRegistrationFormData(mergedExtras);
     const nextLd = {
       ...ld,
       ...(Object.keys(mergedExtras).length > 0 ? { _joiningRegistrationExtras: mergedExtras } : {}),
+      ...(portraitsFromMerged.studentPhoto
+        ? {
+            studentInfo: {
+              ...(ld.studentInfo && typeof ld.studentInfo === 'object' ? ld.studentInfo : {}),
+              photo: portraitsFromMerged.studentPhoto,
+            },
+          }
+        : {}),
     };
 
     let rawFees = null;
@@ -3263,7 +3302,6 @@ export const patchJoiningStepTwo = async (req, res) => {
       [JSON.stringify(nextLd), req.user.id, joining.id]
     );
 
-    const portraitsFromMerged = extractPortraitPhotosFromRegistrationFormData(mergedExtras);
     const portraitColumnFields = [];
     const portraitColumnParams = [];
     if (portraitsFromMerged.studentPhoto) {
@@ -3285,6 +3323,10 @@ export const patchJoiningStepTwo = async (req, res) => {
       );
     }
 
+    const checklistDocUpdates =
+      !hasDocuments && patchReg.certificate_checklist
+        ? deriveDocumentColumnUpdatesFromChecklist(patchReg.certificate_checklist)
+        : {};
     if (hasDocuments) {
       const documentParams = joiningDocumentsToSqlParams(body.documents);
       await pool.execute(
@@ -3298,6 +3340,12 @@ export const patchJoiningStepTwo = async (req, res) => {
           updated_by = ?, updated_at = NOW()
         WHERE id = ?`,
         [...documentParams, req.user.id, joining.id]
+      );
+    } else if (Object.keys(checklistDocUpdates).length > 0) {
+      const cols = Object.keys(checklistDocUpdates).map((col) => `${col} = ?`);
+      await pool.execute(
+        `UPDATE joinings SET ${cols.join(', ')}, updated_by = ?, updated_at = NOW() WHERE id = ?`,
+        [...Object.values(checklistDocUpdates), req.user.id, joining.id]
       );
     }
 
@@ -3349,10 +3397,21 @@ export const patchJoiningStepTwo = async (req, res) => {
           ? { ...admLd._joiningRegistrationExtras }
           : {};
       const admMergedExtras = { ...admPrevExtras, ...patchReg };
+      const admPortraits = extractPortraitPhotosFromRegistrationFormData(admMergedExtras);
       const admNextLd = {
         ...admLd,
         ...(Object.keys(admMergedExtras).length > 0
           ? { _joiningRegistrationExtras: admMergedExtras }
+          : {}),
+        ...(admPortraits.studentPhoto
+          ? {
+              studentInfo: {
+                ...(admLd.studentInfo && typeof admLd.studentInfo === 'object'
+                  ? admLd.studentInfo
+                  : {}),
+                photo: admPortraits.studentPhoto,
+              },
+            }
           : {}),
       };
       if (hasStudentFees) {
@@ -3368,7 +3427,6 @@ export const patchJoiningStepTwo = async (req, res) => {
         [JSON.stringify(admNextLd), req.user.id, adm.id]
       );
 
-      const admPortraits = extractPortraitPhotosFromRegistrationFormData(admMergedExtras);
       const admPortraitFields = [];
       const admPortraitParams = [];
       if (admPortraits.studentPhoto) {
@@ -3403,6 +3461,12 @@ export const patchJoiningStepTwo = async (req, res) => {
             updated_by = ?, updated_at = NOW()
           WHERE id = ?`,
           [...documentParams, req.user.id, adm.id]
+        );
+      } else if (Object.keys(checklistDocUpdates).length > 0) {
+        const cols = Object.keys(checklistDocUpdates).map((col) => `${col} = ?`);
+        await pool.execute(
+          `UPDATE admissions SET ${cols.join(', ')}, updated_by = ?, updated_at = NOW() WHERE id = ?`,
+          [...Object.values(checklistDocUpdates), req.user.id, adm.id]
         );
       }
 

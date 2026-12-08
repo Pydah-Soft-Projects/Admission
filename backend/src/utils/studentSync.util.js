@@ -360,6 +360,33 @@ const deriveStudTypeFromQuota = (quotaValue, registrationExtras) => {
  * flatten objects into SQL) do not receive nested `address` objects, which can produce
  * invalid SQL like `student_address = communication = '[object Object]'`.
  */
+const resolveAdmissionDateForSecondary = (admissionData, existingAdmissionDate = null) => {
+  const formatDate = (val) => {
+    if (!val) return null;
+    if (val instanceof Date && !Number.isNaN(val.getTime())) {
+      return val.toISOString().split('T')[0];
+    }
+    const raw = String(val).trim();
+    if (!raw) return null;
+    const ymd = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (ymd) return ymd[1];
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().split('T')[0];
+    }
+    return null;
+  };
+
+  return (
+    formatDate(existingAdmissionDate) ||
+    formatDate(admissionData?.admissionDate) ||
+    formatDate(admissionData?.admission_date) ||
+    formatDate(admissionData?.createdAt) ||
+    formatDate(admissionData?.created_at) ||
+    new Date().toISOString().split('T')[0]
+  );
+};
+
 const buildStudentDataForSecondaryStorage = (
   admissionData,
   admissionNumber,
@@ -367,12 +394,13 @@ const buildStudentDataForSecondaryStorage = (
   secondaryStudentStatus,
   normalizedDob,
   certificationCompat,
-  managedCollegeId = null
+  managedCollegeId = null,
+  resolvedAdmissionDate = null
 ) => {
   const payload = {
     ...admissionData,
     admission_number: admissionNumber,
-    admission_date: new Date().toISOString().split('T')[0],
+    admission_date: resolvedAdmissionDate || resolveAdmissionDateForSecondary(admissionData),
     _lead_id: extraInfo.leadId,
     _joining_id: extraInfo.joiningId,
     _synced_at: new Date().toISOString(),
@@ -796,10 +824,27 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
       }
     }
 
-    // Check if student exists
+    // Check if student exists and preserve SDMS-owned fields (pin_no, admission_date, photos, student_data)
     const [existingStudents] = await secondaryPool.execute(
-      'SELECT id FROM students WHERE admission_number = ?',
+      `SELECT id, admission_date, pin_no, student_photo, father_photo, mother_photo, student_data
+       FROM students WHERE admission_number = ?`,
       [resolvedAdmissionNumber]
+    );
+    const existingStudentRow = existingStudents.length > 0 ? existingStudents[0] : null;
+    let existingStudentData = {};
+    if (existingStudentRow?.student_data) {
+      try {
+        existingStudentData =
+          typeof existingStudentRow.student_data === 'string'
+            ? JSON.parse(existingStudentRow.student_data)
+            : existingStudentRow.student_data || {};
+      } catch {
+        existingStudentData = {};
+      }
+    }
+    const resolvedAdmissionDate = resolveAdmissionDateForSecondary(
+      admissionData,
+      existingStudentRow?.admission_date ?? existingStudentData?.admission_date
     );
 
     const resolvedSecondaryCourse = await resolveSecondaryCourseNameForSync(secondaryPool, {
@@ -828,7 +873,8 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
       secondaryStudentStatus,
       normalizedDob,
       certificationCompat,
-      resolvedCollegeId
+      resolvedCollegeId,
+      resolvedAdmissionDate
     );
     if (resolvedSemester) {
       studentDataSecondary.semester = resolvedSemester;
@@ -884,6 +930,41 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
         admissionData?.parents?.mother?.photo,
         portraitsFromReg.motherPhoto
       ) || null;
+
+    // Preserve SDMS-owned JSON fields on update so sync never wipes pin_no, admission_date, or existing photos
+    if (existingStudentRow) {
+      const existingPinNo = existingStudentData?.pin_no ?? existingStudentRow.pin_no;
+      if (existingPinNo != null && String(existingPinNo).trim() !== '') {
+        studentDataSecondary.pin_no = existingPinNo;
+      } else {
+        delete studentDataSecondary.pin_no;
+      }
+
+      if (!studentPhotoExtracted) {
+        const existingStudentPhotoJson =
+          existingStudentData?.student_photo ||
+          existingStudentData?.studentInfo?.photo ||
+          null;
+        if (existingStudentPhotoJson) {
+          studentDataSecondary.student_photo = existingStudentPhotoJson;
+          if (
+            studentDataSecondary.studentInfo &&
+            typeof studentDataSecondary.studentInfo === 'object'
+          ) {
+            studentDataSecondary.studentInfo = {
+              ...studentDataSecondary.studentInfo,
+              photo: existingStudentPhotoJson,
+            };
+          }
+        }
+      }
+      if (!fatherPhotoExtracted && existingStudentData?.father_photo) {
+        studentDataSecondary.father_photo = existingStudentData.father_photo;
+      }
+      if (!motherPhotoExtracted && existingStudentData?.mother_photo) {
+        studentDataSecondary.mother_photo = existingStudentData.mother_photo;
+      }
+    }
 
     const preferredMobileForSecondary = (() => {
       const preferred = String(admissionData.studentInfo?.preferredMobileNumber ?? '')
@@ -973,11 +1054,16 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
       normalizeStudentPhotoForSecondary(motherPhotoExtracted),
       currentYearFromExtras,
       currentSemesterColumn,
-      new Date().toISOString().split('T')[0],
+      resolvedAdmissionDate,
       secondaryStudentStatus,
     ];
 
     const studentParams = [...studentCoreParams, ...casteWriteValues, ...studentTailParams];
+    const studentUpdateCoreParams = [
+      ...studentCoreParams.slice(2, 15),
+      ...studentCoreParams.slice(16),
+    ];
+    const studentUpdateParams = [...studentUpdateCoreParams, ...casteWriteValues, ...studentTailParams];
     const casteUpdateSql = casteWriteColumns.map((col) => `${col} = ?`).join(',\n          ');
     const casteInsertColsSql = casteWriteColumns.join(',\n          ');
     const casteInsertPlaceholders = casteWriteColumns.map(() => '?').join(', ');
@@ -998,7 +1084,6 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
           city_village = ?,
           mandal_name = ?,
           district = ?,
-          pin_no = ?,
           student_address = ?,
           student_data = ?,
           parent_mobile2 = ?,
@@ -1011,16 +1096,16 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
           remarks = ?,
           previous_college = ?,
           certificates_status = ?,
-          student_photo = ?,
-          father_photo = ?,
-          mother_photo = ?,
+          student_photo = COALESCE(NULLIF(?, ''), student_photo),
+          father_photo = COALESCE(NULLIF(?, ''), father_photo),
+          mother_photo = COALESCE(NULLIF(?, ''), mother_photo),
           current_year = COALESCE(?, current_year),
           current_semester = COALESCE(?, current_semester),
           updated_at = NOW(),
-          admission_date = ?,
+          admission_date = COALESCE(admission_date, ?),
           student_status = ?
         WHERE admission_number = ?`,
-        [...studentParams.slice(2), resolvedAdmissionNumber]
+        [...studentUpdateParams, resolvedAdmissionNumber]
       );
       console.log(`Synced update for student ${resolvedAdmissionNumber} to secondary DB`);
     } else {
