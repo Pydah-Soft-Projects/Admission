@@ -942,6 +942,7 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
 
       // Preserve apaar_id / apaarId from Admissions or existing SDMS student_data
       const resolvedApaar =
+        registrationExtras?.apaar_id ||
         admissionData?.apaar_id ||
         admissionData?.apaarId ||
         admissionData?.studentInfo?.apaarId ||
