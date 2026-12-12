@@ -93,7 +93,7 @@ const ConfirmedLeadsPage = () => {
 
   const headerContent = useMemo(
     () => (
-      <div className="flex flex-col items-end gap-2 text-right">
+      <div className="flex flex-col items-start gap-2 text-left">
         <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Confirmed Leads</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
           Leads marked as confirmed and ready for the joining process.

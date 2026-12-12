@@ -376,6 +376,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   const isReducedSpacingPage = ['/superadmin/users'].includes(pathname);
 
   const hideMainTopHeader =
+    pathname === '/superadmin/dashboard' ||
     pathname === '/superadmin/communications/templates' ||
     pathname === '/superadmin/form-builder' ||
     pathname === '/superadmin/utm-builder' ||
@@ -383,17 +384,19 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
     isSuperadminLeadDetail;
 
   const minimalMobileHeaderTitle =
-    pathname === '/superadmin/form-builder'
-      ? 'Lead Form Builder'
-      : pathname === '/superadmin/communications/templates'
-        ? 'Communications'
-        : pathname === '/superadmin/utm-builder'
-          ? 'UTM URL Builder'
-          : pathname === '/superadmin/leads/assign'
-            ? 'Assign Leads'
-          : isSuperadminLeadDetail
-            ? 'Lead details'
-            : 'Menu';
+    pathname === '/superadmin/dashboard'
+      ? 'Overview'
+      : pathname === '/superadmin/form-builder'
+        ? 'Lead Form Builder'
+        : pathname === '/superadmin/communications/templates'
+          ? 'Communications'
+          : pathname === '/superadmin/utm-builder'
+            ? 'UTM URL Builder'
+            : pathname === '/superadmin/leads/assign'
+              ? 'Assign Leads'
+            : isSuperadminLeadDetail
+              ? 'Lead details'
+              : 'Menu';
 
   useEffect(() => {
     const saved = typeof window !== 'undefined' ? window.localStorage.getItem('sidebar-collapsed') : null;

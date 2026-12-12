@@ -172,12 +172,14 @@ export default function BulkUploadPage() {
 
   useEffect(() => {
     setHeaderContent(
-      <div className="flex flex-col items-end gap-2 text-right">
-        <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Bulk Upload Leads</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Process Excel or CSV files and feed them into your pipeline
-        </p>
-        <div className="flex gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between w-full text-left">
+        <div className="flex flex-col items-start gap-1 text-left">
+          <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Bulk Upload Leads</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Process Excel or CSV files and feed them into your pipeline
+          </p>
+        </div>
+        <div className="flex gap-2 shrink-0">
           <Button size="sm" variant="outline" onClick={handleGoToDashboard}>
             Super Admin Overview
           </Button>

@@ -30,7 +30,7 @@ export default function ProfilePage() {
 
     const headerContent = useMemo(
         () => (
-            <div className="flex flex-col items-end gap-2 text-right">
+            <div className="flex flex-col items-start gap-2 text-left">
                 <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
                     Profile &amp; Settings
                 </h1>
