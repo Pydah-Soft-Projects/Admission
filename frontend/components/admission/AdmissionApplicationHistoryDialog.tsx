@@ -19,6 +19,31 @@ export type HistoryChangeItem = {
   new?: string | null;
 };
 
+export type BranchHistoryPeriod = {
+  branch: string;
+  fromAt?: string | null;
+  toAt?: string | null;
+  lastObservedAt?: string | null;
+  isCurrent?: boolean;
+};
+
+export type BranchHistoryTransfer = {
+  fromBranch: string;
+  toBranch: string;
+  fromDate?: string | null;
+  lastSeenInOldBranch?: string | null;
+  confirmedInNewBranchAt?: string | null;
+  exactDate?: string | null;
+  performedByName?: string | null;
+};
+
+export type AdmissionBranchHistory = {
+  currentBranch?: string | null;
+  hasTransfer: boolean;
+  periods: BranchHistoryPeriod[];
+  transfers: BranchHistoryTransfer[];
+};
+
 export type AdmissionApplicationHistoryEvent = {
   id: string;
   kind: string;
@@ -42,7 +67,7 @@ type AdmissionApplicationHistoryDialogProps = {
   admissionNumber?: string;
 };
 
-const formatDateTime = (value?: string) => {
+const formatDateTime = (value?: string | null) => {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
@@ -52,6 +77,17 @@ const formatDateTime = (value?: string) => {
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+  });
+};
+
+const formatDateOnly = (value?: string | null) => {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
   });
 };
 
@@ -143,6 +179,10 @@ export function AdmissionApplicationHistoryDialog({
     return [...list].sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
   }, [data]);
 
+  const branchHistory = useMemo(() => {
+    return (data?.branchHistory || null) as AdmissionBranchHistory | null;
+  }, [data]);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-hidden p-0 sm:max-w-2xl">
@@ -171,12 +211,98 @@ export function AdmissionApplicationHistoryDialog({
                 Retry
               </Button>
             </div>
-          ) : events.length === 0 ? (
+          ) : events.length === 0 && !branchHistory?.currentBranch ? (
             <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
               No edit history is available for this application yet.
             </p>
           ) : (
-            <ol className="relative space-y-0 border-l border-slate-200 pl-5 dark:border-slate-700">
+            <div className="space-y-5">
+              {branchHistory && (branchHistory.hasTransfer || branchHistory.currentBranch) ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 shadow-sm dark:border-slate-700 dark:bg-slate-800/40">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                      Branch History
+                    </p>
+                    <span
+                      className={cn(
+                        'inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
+                        branchHistory.hasTransfer
+                          ? 'border-[var(--primary)]/30 bg-[var(--primary-light)]/50 text-[var(--primary)]'
+                          : 'border-slate-300 bg-white text-slate-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                      )}
+                    >
+                      {branchHistory.hasTransfer ? 'Branch Transferred' : 'No Transfer'}
+                    </span>
+                  </div>
+
+                  {branchHistory.hasTransfer && branchHistory.transfers.length > 0 ? (
+                    <div className="mt-2.5 space-y-2.5">
+                      {branchHistory.transfers.map((tr, idx) => (
+                        <div
+                          key={`${tr.fromBranch}-${tr.toBranch}-${idx}`}
+                          className="rounded-lg border border-slate-200/80 bg-white p-2.5 text-xs dark:border-slate-700 dark:bg-slate-900/70"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                            <span className="text-rose-600 line-through dark:text-rose-400">
+                              {tr.fromBranch}
+                            </span>
+                            <span className="text-slate-400">→</span>
+                            <span className="text-emerald-700 dark:text-emerald-400">
+                              {tr.toBranch}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
+                            <span className="font-medium text-slate-700 dark:text-slate-200">
+                              Transfer Date:
+                            </span>{' '}
+                            {tr.exactDate
+                              ? formatDateTime(tr.exactDate)
+                              : `${formatDateOnly(tr.lastSeenInOldBranch)} – ${formatDateOnly(tr.confirmedInNewBranchAt)}`}
+                            {tr.performedByName ? ` • By ${tr.performedByName}` : ''}
+                          </p>
+                        </div>
+                      ))}
+
+                      <div className="divide-y divide-slate-200/70 rounded-lg border border-slate-200/80 bg-white/80 px-2.5 py-1.5 text-xs dark:divide-slate-700/70 dark:border-slate-700 dark:bg-slate-900/50">
+                        {branchHistory.periods.map((period, idx) => (
+                          <div
+                            key={`${period.branch}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                          >
+                            <span className="font-medium text-slate-800 dark:text-slate-100">
+                              {period.branch}
+                              {period.isCurrent ? (
+                                <span className="ml-1.5 text-[10px] font-semibold uppercase text-emerald-600 dark:text-emerald-400">
+                                  (Current)
+                                </span>
+                              ) : (
+                                <span className="ml-1.5 text-[10px] font-medium uppercase text-slate-400">
+                                  (Previous)
+                                </span>
+                              )}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                              {formatDateOnly(period.fromAt)} –{' '}
+                              {period.isCurrent ? 'Present' : formatDateOnly(period.toAt)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {branchHistory.currentBranch}
+                      </span>{' '}
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        ({formatDateOnly(branchHistory.periods?.[0]?.fromAt)} – Present)
+                      </span>
+                    </p>
+                  )}
+                </div>
+              ) : null}
+
+              <ol className="relative space-y-0 border-l border-slate-200 pl-5 dark:border-slate-700">
               {events.map((event, index) => {
                 const rawChanges =
                   event.changes && event.changes.length > 0
@@ -304,6 +430,7 @@ export function AdmissionApplicationHistoryDialog({
                 );
               })}
             </ol>
+            </div>
           )}
         </div>
 

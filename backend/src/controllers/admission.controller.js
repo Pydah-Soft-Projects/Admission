@@ -1,5 +1,6 @@
 import { getPool } from '../config-sql/database.js';
 import { getPool as getSecondaryPool } from '../config-sql/database-secondary.js';
+import { connectFeeManagement } from '../config-mongo/feeManagement.js';
 import { v4 as uuidv4 } from 'uuid';
 import { buildHrmsEmployeeMetaByReferenceKeys } from './user.controller.js';
 import { successResponse, errorResponse } from '../utils/response.util.js';
@@ -1127,6 +1128,317 @@ const pushTimelineEvent = (events, event) => {
   });
 };
 
+const normalizeBranchHistoryKey = (val) =>
+  String(val ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+
+const parseValidTimestampMs = (value) => {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/**
+ * Reconstructs branch timeline (start/end dates per branch and transfer windows)
+ * from explicit application edit diffs, Fee Management records, and Secondary Student logs.
+ */
+const buildAdmissionBranchHistory = async ({ admission, joining, events }) => {
+  const admissionNumber = String(admission?.admission_number || '').trim();
+  const admissionStartAt =
+    joining?.approved_at ||
+    admission?.admission_date ||
+    admission?.created_at ||
+    joining?.created_at ||
+    null;
+
+  const observations = [];
+  const rawBranchIds = new Set();
+  if (admission?.managed_branch_id) rawBranchIds.add(String(admission.managed_branch_id).trim());
+
+  const addObs = (branch, at, source, extra = {}) => {
+    const label = String(branch ?? '').trim().replace(/\s+/g, ' ');
+    const ms = parseValidTimestampMs(at);
+    if (!label || ms === null) return;
+    observations.push({
+      branch: label,
+      key: normalizeBranchHistoryKey(label),
+      at: new Date(ms).toISOString(),
+      ms,
+      source,
+      ...extra,
+    });
+  };
+
+  // 1. Explicit Branch changes logged in edit history / activity logs
+  const explicitEvents = [];
+  for (const event of Array.isArray(events) ? events : []) {
+    const changes = Array.isArray(event?.changes) ? event.changes : [];
+    for (const c of changes) {
+      if (String(c?.field || '').trim().toLowerCase() !== 'branch') continue;
+      const oldLabel = String(c?.old || '').trim();
+      const newLabel = String(c?.new || '').trim();
+      const ms = parseValidTimestampMs(event?.at);
+      if (
+        ms !== null &&
+        oldLabel &&
+        oldLabel !== '—' &&
+        newLabel &&
+        newLabel !== '—' &&
+        normalizeBranchHistoryKey(oldLabel) !== normalizeBranchHistoryKey(newLabel)
+      ) {
+        explicitEvents.push({
+          oldBranch: oldLabel,
+          newBranch: newLabel,
+          at: new Date(ms).toISOString(),
+          ms,
+          performedByName: String(event?.performedByName || '').trim() || null,
+        });
+      }
+    }
+  }
+  explicitEvents.sort((a, b) => a.ms - b.ms);
+  for (const ev of explicitEvents) {
+    addObs(ev.oldBranch, new Date(ev.ms - 1).toISOString(), 'edit_history_prev');
+    addObs(ev.newBranch, ev.at, 'edit_history', {
+      exactDate: ev.at,
+      performedByName: ev.performedByName,
+    });
+  }
+
+  // 2. Fee Management MongoDB + Secondary Student DB point-in-time snapshots
+  const pendingSecondaryBranchObs = [];
+  if (admissionNumber) {
+    await Promise.all([
+      (async () => {
+        try {
+          const conn = await connectFeeManagement();
+          const match = {
+            $or: [{ admissionNumber }, { studentId: admissionNumber }],
+          };
+          const [overallConcs, singleConcs, txns] = await Promise.all([
+            conn.db
+              .collection('overallconcessionrequests')
+              .find(match, { projection: { branch: 1, createdAt: 1 } })
+              .toArray(),
+            conn.db
+              .collection('concessionrequests')
+              .find(match, { projection: { branch: 1, createdAt: 1 } })
+              .toArray(),
+            conn.db
+              .collection('transactions')
+              .find(match, { projection: { branch: 1, branchId: 1, createdAt: 1, status: 1 } })
+              .toArray(),
+          ]);
+
+          for (const doc of overallConcs) {
+            if (doc?.branch && doc?.createdAt) {
+              addObs(doc.branch, doc.createdAt, 'concession_declaration');
+            }
+          }
+          for (const doc of singleConcs) {
+            if (doc?.branch && doc?.createdAt) {
+              addObs(doc.branch, doc.createdAt, 'concession_request');
+            }
+          }
+          for (const doc of txns) {
+            if (String(doc?.status || '').toLowerCase() === 'cancelled') continue;
+            if (doc?.branch && doc?.createdAt) {
+              // Use createdAt so backdated paymentDate imports reflect branch at entry time
+              addObs(doc.branch, doc.createdAt, 'fee_transaction');
+            } else if (doc?.branchId != null && doc?.createdAt) {
+              rawBranchIds.add(String(doc.branchId).trim());
+              pendingSecondaryBranchObs.push({
+                branchId: String(doc.branchId).trim(),
+                at: doc.createdAt,
+                source: 'fee_transaction',
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('buildAdmissionBranchHistory (fee mongo) skipped:', err?.message || err);
+        }
+      })(),
+      (async () => {
+        try {
+          const secondaryPool = getSecondaryPool();
+          const [rollRows] = await secondaryPool.execute(
+            `SELECT managed_branch_id, created_at
+             FROM student_roll_numbers
+             WHERE admission_number = ?
+             ORDER BY created_at ASC`,
+            [admissionNumber]
+          );
+          for (const row of rollRows || []) {
+            if (row?.managed_branch_id != null && row?.created_at) {
+              const bId = String(row.managed_branch_id).trim();
+              rawBranchIds.add(bId);
+              pendingSecondaryBranchObs.push({
+                branchId: bId,
+                at: row.created_at,
+                source: 'roll_number',
+              });
+            }
+          }
+
+          const [pinRows] = await secondaryPool.execute(
+            `SELECT branch, branch_id, created_at
+             FROM pin_updates_daily_log
+             WHERE admission_number = ?
+             ORDER BY created_at ASC`,
+            [admissionNumber]
+          );
+          for (const row of pinRows || []) {
+            if (row?.branch && row?.created_at) {
+              addObs(row.branch, row.created_at, 'pin_log');
+            } else if (row?.branch_id != null && row?.created_at) {
+              const bId = String(row.branch_id).trim();
+              rawBranchIds.add(bId);
+              pendingSecondaryBranchObs.push({
+                branchId: bId,
+                at: row.created_at,
+                source: 'pin_log',
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('buildAdmissionBranchHistory (secondary sql) skipped:', err?.message || err);
+        }
+      })(),
+    ]);
+  }
+
+  // Resolve any branch IDs to catalog names
+  const branchLabelById = new Map();
+  const numericIds = Array.from(rawBranchIds)
+    .map((id) => Number(id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+  if (numericIds.length > 0) {
+    try {
+      const secondaryPool = getSecondaryPool();
+      const [cbRows] = await secondaryPool.execute(
+        `SELECT id, name, code FROM course_branches WHERE id IN (${numericIds.map(() => '?').join(',')})`,
+        numericIds
+      );
+      for (const cb of cbRows || []) {
+        const label = String(cb.name || cb.code || '').trim();
+        if (label) branchLabelById.set(String(cb.id), label);
+      }
+    } catch {
+      // Ignore catalog resolution error
+    }
+  }
+
+  for (const item of pendingSecondaryBranchObs) {
+    const resolved = branchLabelById.get(item.branchId);
+    if (resolved) addObs(resolved, item.at, item.source);
+  }
+
+  const currentBranch =
+    String(admission?.branch || '').trim() ||
+    (admission?.managed_branch_id ? branchLabelById.get(String(admission.managed_branch_id).trim()) : '') ||
+    '';
+
+  if (observations.length === 0) {
+    return {
+      currentBranch: currentBranch || null,
+      hasTransfer: false,
+      periods: currentBranch
+        ? [
+            {
+              branch: currentBranch,
+              fromAt: admissionStartAt ? new Date(admissionStartAt).toISOString() : null,
+              toAt: null,
+              lastObservedAt: null,
+              isCurrent: true,
+            },
+          ]
+        : [],
+      transfers: [],
+    };
+  }
+
+  observations.sort((a, b) => a.ms - b.ms);
+
+  // Merge consecutive observations with the same branch into contiguous periods
+  const segments = [];
+  for (const obs of observations) {
+    const last = segments[segments.length - 1];
+    if (last && last.key === obs.key) {
+      last.lastAt = obs.at;
+      last.lastMs = obs.ms;
+      if (obs.exactDate && !last.exactStartDate) {
+        last.exactStartDate = obs.exactDate;
+        last.performedByName = obs.performedByName || last.performedByName;
+      }
+    } else {
+      segments.push({
+        branch: obs.branch,
+        key: obs.key,
+        firstAt: obs.at,
+        firstMs: obs.ms,
+        lastAt: obs.at,
+        lastMs: obs.ms,
+        exactStartDate: obs.exactDate || null,
+        performedByName: obs.performedByName || null,
+      });
+    }
+  }
+
+  const currentKey = normalizeBranchHistoryKey(currentBranch);
+  if (currentBranch && segments[segments.length - 1].key !== currentKey) {
+    const fallbackAt =
+      admission?.updated_at && parseValidTimestampMs(admission.updated_at) >= segments[segments.length - 1].lastMs
+        ? new Date(admission.updated_at).toISOString()
+        : new Date().toISOString();
+    segments.push({
+      branch: currentBranch,
+      key: currentKey,
+      firstAt: fallbackAt,
+      firstMs: parseValidTimestampMs(fallbackAt) || Date.now(),
+      lastAt: null,
+      lastMs: null,
+      exactStartDate: null,
+      performedByName: null,
+    });
+  }
+
+  const startMs = parseValidTimestampMs(admissionStartAt);
+  const firstPeriodStart =
+    startMs !== null && startMs < segments[0].firstMs
+      ? new Date(startMs).toISOString()
+      : segments[0].firstAt;
+
+  const periods = segments.map((seg, idx) => ({
+    branch: idx === segments.length - 1 && currentBranch ? currentBranch : seg.branch,
+    fromAt: idx === 0 ? firstPeriodStart : seg.firstAt,
+    toAt: idx < segments.length - 1 ? segments[idx + 1].firstAt : null,
+    lastObservedAt: seg.lastAt,
+    isCurrent: idx === segments.length - 1,
+  }));
+
+  const transfers = [];
+  for (let i = 0; i < segments.length - 1; i++) {
+    transfers.push({
+      fromBranch: periods[i].branch,
+      toBranch: periods[i + 1].branch,
+      fromDate: periods[i].fromAt,
+      lastSeenInOldBranch: segments[i].lastAt,
+      confirmedInNewBranchAt: segments[i + 1].firstAt,
+      exactDate: segments[i + 1].exactStartDate || null,
+      performedByName: segments[i + 1].performedByName || null,
+    });
+  }
+
+  return {
+    currentBranch: currentBranch || periods[periods.length - 1]?.branch || null,
+    hasTransfer: transfers.length > 0,
+    periods,
+    transfers,
+  };
+};
+
 /**
  * Timeline of application changes from initial entry through latest updates.
  * Combines joining milestones, admission milestones, stored edit history, and joining_update activity logs.
@@ -1421,6 +1733,10 @@ export const getAdmissionApplicationHistory = async (req, res) => {
       deduped.push(event);
     }
 
+    const branchHistory = !referenceOnly
+      ? await buildAdmissionBranchHistory({ admission, joining, events: deduped })
+      : undefined;
+
     return successResponse(
       res,
       {
@@ -1429,6 +1745,7 @@ export const getAdmissionApplicationHistory = async (req, res) => {
         leadId: admission.lead_id || null,
         scope: referenceOnly ? 'reference' : 'all',
         events: deduped,
+        ...(branchHistory ? { branchHistory } : {}),
       },
       referenceOnly
         ? 'Admission reference history retrieved successfully'
@@ -4329,7 +4646,7 @@ export const updateAdmissionById = async (req, res) => {
       })
     );
 
-    const fieldChanges = computeApplicationFieldChanges(admissionData, payload);
+    const fieldChanges = computeApplicationFieldChanges(admissionData, req.body);
     const changeSummary = formatFieldChangesSummary(fieldChanges);
 
     await appendAdmissionApplicationEditHistory(pool, {
