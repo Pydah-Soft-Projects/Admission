@@ -940,12 +940,36 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
         delete studentDataSecondary.pin_no;
       }
 
+      // Preserve apaar_id / apaarId from Admissions or existing SDMS student_data
+      const resolvedApaar =
+        admissionData?.apaar_id ||
+        admissionData?.apaarId ||
+        admissionData?.studentInfo?.apaarId ||
+        admissionData?.studentInfo?.apaar_id ||
+        existingStudentData?.apaar_id ||
+        existingStudentData?.apaarId ||
+        existingStudentData?.studentInfo?.apaarId ||
+        existingStudentData?.studentInfo?.apaar_id ||
+        null;
+      if (resolvedApaar && String(resolvedApaar).trim() !== '') {
+        const cleanApaar = String(resolvedApaar).trim();
+        studentDataSecondary.apaar_id = cleanApaar;
+        if (studentDataSecondary.studentInfo && typeof studentDataSecondary.studentInfo === 'object') {
+          studentDataSecondary.studentInfo = {
+            ...studentDataSecondary.studentInfo,
+            apaarId: cleanApaar,
+            apaar_id: cleanApaar,
+          };
+        }
+      }
+
+      // Preserve non-base64 photo URLs only (never put data:image base64 into student_data JSON to avoid SDMS OOM)
       if (!studentPhotoExtracted) {
         const existingStudentPhotoJson =
           existingStudentData?.student_photo ||
           existingStudentData?.studentInfo?.photo ||
           null;
-        if (existingStudentPhotoJson) {
+        if (existingStudentPhotoJson && !String(existingStudentPhotoJson).startsWith('data:image')) {
           studentDataSecondary.student_photo = existingStudentPhotoJson;
           if (
             studentDataSecondary.studentInfo &&
@@ -958,13 +982,14 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
           }
         }
       }
-      if (!fatherPhotoExtracted && existingStudentData?.father_photo) {
+      if (!fatherPhotoExtracted && existingStudentData?.father_photo && !String(existingStudentData.father_photo).startsWith('data:image')) {
         studentDataSecondary.father_photo = existingStudentData.father_photo;
       }
-      if (!motherPhotoExtracted && existingStudentData?.mother_photo) {
+      if (!motherPhotoExtracted && existingStudentData?.mother_photo && !String(existingStudentData.mother_photo).startsWith('data:image')) {
         studentDataSecondary.mother_photo = existingStudentData.mother_photo;
       }
     }
+    stripHeavyMediaFromStudentDataPayload(studentDataSecondary);
 
     const preferredMobileForSecondary = (() => {
       const preferred = String(admissionData.studentInfo?.preferredMobileNumber ?? '')
@@ -1071,31 +1096,31 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
     if (existingStudents.length > 0) {
       await secondaryPool.execute(
         `UPDATE students SET
-          student_name = ?,
-          student_mobile = ?,
-          dob = ?,
-          adhar_no = ?,
-          father_name = ?,
-          parent_mobile1 = ?,
-          email = ?,
-          course = ?,
-          branch = ?,
-          gender = ?,
-          city_village = ?,
-          mandal_name = ?,
-          district = ?,
-          student_address = ?,
+          student_name = COALESCE(NULLIF(?, ''), student_name),
+          student_mobile = COALESCE(NULLIF(?, ''), student_mobile),
+          dob = COALESCE(?, dob),
+          adhar_no = COALESCE(NULLIF(?, ''), adhar_no),
+          father_name = COALESCE(NULLIF(?, ''), father_name),
+          parent_mobile1 = COALESCE(NULLIF(?, ''), parent_mobile1),
+          email = COALESCE(NULLIF(?, ''), email),
+          course = COALESCE(NULLIF(?, ''), course),
+          branch = COALESCE(NULLIF(?, ''), branch),
+          gender = COALESCE(NULLIF(?, ''), gender),
+          city_village = COALESCE(NULLIF(?, ''), city_village),
+          mandal_name = COALESCE(NULLIF(?, ''), mandal_name),
+          district = COALESCE(NULLIF(?, ''), district),
+          student_address = COALESCE(NULLIF(?, ''), student_address),
           student_data = ?,
-          parent_mobile2 = ?,
-          preferred_mobile_number = ?,
-          batch = ?,
-          college = ?,
-          stud_type = ?,
-          scholar_status = ?,
+          parent_mobile2 = COALESCE(NULLIF(?, ''), parent_mobile2),
+          preferred_mobile_number = COALESCE(NULLIF(?, ''), preferred_mobile_number),
+          batch = COALESCE(NULLIF(?, ''), batch),
+          college = COALESCE(NULLIF(?, ''), college),
+          stud_type = COALESCE(NULLIF(?, ''), stud_type),
+          scholar_status = COALESCE(NULLIF(?, ''), scholar_status),
           ${casteUpdateSql},
-          remarks = ?,
-          previous_college = ?,
-          certificates_status = ?,
+          remarks = COALESCE(NULLIF(?, ''), remarks),
+          previous_college = COALESCE(NULLIF(?, ''), previous_college),
+          certificates_status = CASE WHEN LOWER(COALESCE(certificates_status, '')) = 'verified' THEN certificates_status ELSE ? END,
           student_photo = COALESCE(NULLIF(?, ''), student_photo),
           father_photo = COALESCE(NULLIF(?, ''), father_photo),
           mother_photo = COALESCE(NULLIF(?, ''), mother_photo),
@@ -1103,7 +1128,7 @@ export const syncToSecondaryDatabase = async (admissionData, admissionNumber, ex
           current_semester = COALESCE(?, current_semester),
           updated_at = NOW(),
           admission_date = COALESCE(admission_date, ?),
-          student_status = ?
+          student_status = COALESCE(NULLIF(?, ''), student_status)
         WHERE admission_number = ?`,
         [...studentUpdateParams, resolvedAdmissionNumber]
       );
