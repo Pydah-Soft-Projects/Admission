@@ -151,6 +151,7 @@ export async function applyReference1OnCallStatusConfirm(
   if (!refName) return;
 
   dyn.reference1 = refName;
+  void upsertReferenceNameCache(pool, refName);
 
   if (dynIdx >= 0) {
     updateValues[dynIdx] = JSON.stringify(dyn);
@@ -418,6 +419,23 @@ export async function renameReferenceNameGlobally(pool, oldName, newName) {
     /* table may not exist yet */
   }
 
+  try {
+    await ensureReferenceNamesCacheTable(pool);
+    await pool.execute('DELETE FROM reference_names_cache WHERE name_normalized = ?', [matchKey]);
+    await upsertReferenceNameCache(pool, newTrim);
+  } catch {
+    /* cache sync best-effort */
+  }
+  invalidateReferenceNamesMemoryCache();
+
+  try {
+    await ensureReferenceNamesCacheTable(pool);
+    await pool.execute('DELETE FROM reference_names_cache WHERE name_normalized = ?', [matchKey]);
+  } catch {
+    /* cache sync best-effort */
+  }
+  invalidateReferenceNamesMemoryCache();
+
   return {
     admissionsUpdated: (admRef1.affectedRows ?? 0) + (admRefName.affectedRows ?? 0),
     joiningsUpdated: (joinRef1.affectedRows ?? 0) + (joinRefName.affectedRows ?? 0),
@@ -493,6 +511,14 @@ export async function clearReferenceNameGlobally(pool, name) {
      WHERE ${sqlJsonRefEquals('dynamic_fields', '$.reference1')}`,
     [empty, matchKey]
   );
+
+  try {
+    await ensureReferenceNamesCacheTable(pool);
+    await pool.execute('DELETE FROM reference_names_cache WHERE name_normalized = ?', [matchKey]);
+  } catch {
+    /* cache sync best-effort */
+  }
+  invalidateReferenceNamesMemoryCache();
 
   return {
     admissionsUpdated: (admRef1.affectedRows ?? 0) + (admRefName.affectedRows ?? 0),
@@ -599,5 +625,157 @@ export async function hideReferenceNameFromPicker(pool, name, userId = null) {
        hidden_at = NOW()`,
     [id, normalized, trimmed, userId || null]
   );
+  invalidateReferenceNamesMemoryCache();
   return { hidden: true, name: trimmed };
+}
+
+const REFERENCE_NAMES_MEMORY_TTL_MS = 2 * 60 * 1000;
+const REFERENCE_NAMES_DB_REFRESH_TTL_MS = 30 * 60 * 1000;
+
+let refNamesCacheTablePromise = null;
+let inMemoryRefNames = null;
+let inMemoryRefNamesExpiresAt = 0;
+let lastDbRefreshAt = 0;
+let inFlightDbRefreshPromise = null;
+
+export const invalidateReferenceNamesMemoryCache = () => {
+  inMemoryRefNames = null;
+  inMemoryRefNamesExpiresAt = 0;
+};
+
+export async function ensureReferenceNamesCacheTable(pool) {
+  if (!refNamesCacheTablePromise) {
+    refNamesCacheTablePromise = pool
+      .execute(
+        `CREATE TABLE IF NOT EXISTS reference_names_cache (
+           name_normalized VARCHAR(255) PRIMARY KEY,
+           name VARCHAR(255) NOT NULL,
+           updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+      )
+      .catch((err) => {
+        refNamesCacheTablePromise = null;
+        throw err;
+      });
+  }
+  return refNamesCacheTablePromise;
+}
+
+export async function upsertReferenceNameCache(pool, name) {
+  const trimmed = String(name ?? '').trim();
+  const normalized = normalizeReferenceNameKey(trimmed);
+  if (!trimmed || !normalized) return;
+  invalidateReferenceNamesMemoryCache();
+  try {
+    await ensureReferenceNamesCacheTable(pool);
+    await pool.execute(
+      `INSERT INTO reference_names_cache (name_normalized, name)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE name = VALUES(name), updated_at = NOW()`,
+      [normalized, trimmed]
+    );
+  } catch {
+    /* best-effort cache update */
+  }
+}
+
+export async function refreshReferenceNamesCacheTable(pool) {
+  if (inFlightDbRefreshPromise) return inFlightDbRefreshPromise;
+
+  inFlightDbRefreshPromise = (async () => {
+    await ensureReferenceNamesCacheTable(pool);
+    const [rows] = await pool.execute(
+      `SELECT DISTINCT TRIM(name) AS name FROM (
+         SELECT NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(a.lead_data) THEN a.lead_data ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.reference1'))), '') AS name FROM admissions a
+         WHERE JSON_EXTRACT(a.lead_data, '$.reference1') IS NOT NULL
+         UNION
+         SELECT NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(j.lead_data) THEN j.lead_data ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.reference1'))), '') AS name FROM joinings j
+         WHERE JSON_EXTRACT(j.lead_data, '$.reference1') IS NOT NULL
+         UNION
+         SELECT NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(j.lead_data) THEN j.lead_data ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.referenceName'))), '') AS name FROM joinings j
+         WHERE JSON_EXTRACT(j.lead_data, '$.referenceName') IS NOT NULL
+         UNION
+         SELECT NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(l.dynamic_fields) THEN l.dynamic_fields ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.reference1'))), '') AS name FROM leads l
+         WHERE JSON_EXTRACT(l.dynamic_fields, '$.reference1') IS NOT NULL
+       ) refs
+       WHERE name IS NOT NULL AND name != ''
+       ORDER BY name ASC
+       LIMIT 500`
+    );
+
+    const seen = new Map();
+    for (const r of rows || []) {
+      const trimmed = String(r?.name ?? '').trim();
+      const norm = normalizeReferenceNameKey(trimmed);
+      if (trimmed && norm && !seen.has(norm)) {
+        seen.set(norm, trimmed);
+      }
+    }
+
+    if (seen.size > 0) {
+      const entries = Array.from(seen.entries());
+      const placeholders = entries.map(() => '(?, ?)').join(', ');
+      const params = entries.flat();
+      await pool.execute(
+        `INSERT INTO reference_names_cache (name_normalized, name)
+         VALUES ${placeholders}
+         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
+        params
+      );
+    }
+
+    lastDbRefreshAt = Date.now();
+    invalidateReferenceNamesMemoryCache();
+  })().finally(() => {
+    inFlightDbRefreshPromise = null;
+  });
+
+  return inFlightDbRefreshPromise;
+}
+
+export async function getFastDistinctReferenceNames(pool) {
+  const now = Date.now();
+  if (Array.isArray(inMemoryRefNames) && now < inMemoryRefNamesExpiresAt) {
+    return inMemoryRefNames;
+  }
+
+  await ensureReferenceNamesCacheTable(pool);
+
+  const readCachedVisibleNames = async () => {
+    try {
+      const [rows] = await pool.execute(
+        `SELECT c.name
+         FROM reference_names_cache c
+         LEFT JOIN reference_picker_hidden h ON h.name_normalized = c.name_normalized
+         WHERE h.name_normalized IS NULL
+         ORDER BY c.name ASC
+         LIMIT 500`
+      );
+      return rows.map((r) => String(r?.name ?? '').trim()).filter(Boolean);
+    } catch {
+      const [rows] = await pool.execute(
+        `SELECT name FROM reference_names_cache ORDER BY name ASC LIMIT 500`
+      );
+      return rows.map((r) => String(r?.name ?? '').trim()).filter(Boolean);
+    }
+  };
+
+  let names = await readCachedVisibleNames();
+  if (names.length === 0) {
+    const [countRows] = await pool.execute(
+      `SELECT COUNT(*) AS cnt FROM reference_names_cache`
+    );
+    if (Number(countRows?.[0]?.cnt ?? 0) === 0) {
+      await refreshReferenceNamesCacheTable(pool);
+      names = await readCachedVisibleNames();
+    }
+  } else if (now - lastDbRefreshAt > REFERENCE_NAMES_DB_REFRESH_TTL_MS) {
+    void refreshReferenceNamesCacheTable(pool).catch((err) => {
+      console.warn('Background reference_names_cache refresh failed:', err?.message || err);
+    });
+  }
+
+  inMemoryRefNames = names;
+  inMemoryRefNamesExpiresAt = Date.now() + REFERENCE_NAMES_MEMORY_TTL_MS;
+  return names;
 }

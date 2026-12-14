@@ -90,7 +90,9 @@ export function ReferenceUserSelect({
     queryKey: [...REFERENCE_NAMES_QUERY_KEY],
     queryFn: () => admissionAPI.listReferenceNames(),
     enabled: !publicMode,
-    staleTime: 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 15 * 60 * 1000,
+    placeholderData: (previousData) => previousData,
   });
 
   const savedNameKeys = useMemo(

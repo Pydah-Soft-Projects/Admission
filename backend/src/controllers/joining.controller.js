@@ -39,6 +39,7 @@ import {
   backfillJoiningReferenceFromLead,
   resolveReference1ForLead,
   readReference1FromDynamicFields,
+  upsertReferenceNameCache,
 } from '../utils/joiningReference.util.js';
 import {
   buildOverallConcessionLinesFromBuilder,
@@ -2757,6 +2758,7 @@ export const saveJoiningDraft = async (req, res) => {
 
     if (payload.reference1 !== undefined) {
       const ref = String(payload.reference1 ?? '').trim();
+      if (ref) void upsertReferenceNameCache(pool, ref);
       finalPayload.leadData = {
         ...(finalPayload.leadData && typeof finalPayload.leadData === 'object' ? finalPayload.leadData : {}),
         reference1: ref,

@@ -37,6 +37,8 @@ import {
   hideReferenceNameFromPicker,
   clearReferenceNameGlobally,
   getReferenceNameUsage,
+  upsertReferenceNameCache,
+  getFastDistinctReferenceNames,
 } from '../utils/joiningReference.util.js';
 import {
   communicationAddressFromSqlRow,
@@ -1819,6 +1821,10 @@ export const persistAdmissionReference1 = async (pool, admissionId, reference1, 
        WHERE id = ?`,
       [ref, row.lead_id]
     );
+  }
+
+  if (ref) {
+    await upsertReferenceNameCache(pool, ref);
   }
 
   return {
@@ -5678,52 +5684,7 @@ const getAdmissionReportCourses = async (primaryPool, whereClause, params) => {
 export const listDistinctReferenceNames = async (req, res) => {
   try {
     const pool = getPool();
-    const sqlJoiningLeadData = `COALESCE(CASE WHEN JSON_VALID(j.lead_data) THEN j.lead_data ELSE JSON_OBJECT() END, JSON_OBJECT())`;
-    const sqlJoiningRef1 = `NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(${sqlJoiningLeadData}, '$.reference1'))), '')`;
-    const sqlJoiningRefLegacy = `NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(${sqlJoiningLeadData}, '$.referenceName'))), '')`;
-    const sqlLeadDynamic = `COALESCE(CASE WHEN JSON_VALID(l.dynamic_fields) THEN l.dynamic_fields ELSE JSON_OBJECT() END, JSON_OBJECT())`;
-    const sqlLeadRef1 = `NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(${sqlLeadDynamic}, '$.reference1'))), '')`;
-
-    let hiddenKeys = [];
-    try {
-      const [hiddenRows] = await pool.execute(
-        'SELECT name_normalized FROM reference_picker_hidden'
-      );
-      hiddenKeys = hiddenRows
-        .map((r) => String(r.name_normalized ?? '').trim())
-        .filter(Boolean);
-    } catch {
-      /* reference_picker_hidden table may not exist until migration runs */
-    }
-
-    const hiddenClause =
-      hiddenKeys.length > 0
-        ? ` AND LOWER(TRIM(name)) NOT IN (${hiddenKeys.map(() => '?').join(', ')})`
-        : '';
-
-    const [rows] = await pool.execute(
-      `SELECT DISTINCT TRIM(name) AS name FROM (
-         SELECT ${SQL_A_REFERENCE1} AS name FROM admissions a
-         WHERE ${SQL_A_REFERENCE1} IS NOT NULL
-         UNION
-         SELECT ${sqlJoiningRef1} AS name FROM joinings j
-         WHERE ${sqlJoiningRef1} IS NOT NULL
-         UNION
-         SELECT ${sqlJoiningRefLegacy} AS name FROM joinings j
-         WHERE ${sqlJoiningRefLegacy} IS NOT NULL
-         UNION
-         SELECT ${sqlLeadRef1} AS name FROM leads l
-         WHERE ${sqlLeadRef1} IS NOT NULL
-       ) refs
-       WHERE name IS NOT NULL AND name != ''${hiddenClause}
-       ORDER BY name ASC
-       LIMIT 500`,
-      hiddenKeys
-    );
-
-    const names = rows
-      .map((row) => String(row.name ?? '').trim())
-      .filter((n) => n.length > 0);
+    const names = await getFastDistinctReferenceNames(pool);
 
     return successResponse(res, { names }, 'Reference names retrieved successfully', 200);
   } catch (error) {
