@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { getPool } from '../config-sql/database.js';
+import { getPool as getSecondaryPool } from '../config-sql/database-secondary.js';
 import { errorResponse } from '../utils/response.util.js';
 import { hasElevatedAdminPrivileges, isTrueSuperAdmin, resolveEffectivePermissions, hasModuleAccess } from '../utils/role.util.js';
 import {
@@ -170,12 +171,18 @@ const resolveAdmissionCollegeId = async (pool, admissionRow) => {
   const courseId = admissionRow.managed_course_id || admissionRow.course_id;
   if (!courseId || String(courseId).trim() === '') return null;
 
-  const [courses] = await pool.execute(
-    'SELECT college_id FROM courses WHERE id = ? LIMIT 1',
-    [courseId]
-  );
-  if (!courses.length || courses[0].college_id == null) return null;
-  return String(courses[0].college_id).trim() || null;
+  try {
+    const secondaryPool = getSecondaryPool();
+    const [courses] = await secondaryPool.execute(
+      'SELECT college_id FROM courses WHERE id = ? LIMIT 1',
+      [courseId]
+    );
+    if (!courses.length || courses[0].college_id == null) return null;
+    return String(courses[0].college_id).trim() || null;
+  } catch (err) {
+    console.warn('resolveAdmissionCollegeId: secondary courses lookup failed:', err?.message || err);
+    return null;
+  }
 };
 
 const resolveTargetCollegeId = async (req) => {
@@ -252,13 +259,15 @@ export const requireJoiningEditAdmission = async (req, res, next) => {
     return errorResponse(res, 'Not authenticated', 401);
   }
 
+  let targetCollegeId = null;
   try {
-    const targetCollegeId = await resolveTargetCollegeId(req);
-    if (canJoiningEditAdmission(req.user, targetCollegeId)) {
-      return next();
-    }
+    targetCollegeId = await resolveTargetCollegeId(req);
   } catch (error) {
     console.error('requireJoiningEditAdmission error:', error);
+  }
+
+  if (canJoiningEditAdmission(req.user, targetCollegeId)) {
+    return next();
   }
 
   return errorResponse(res, 'Access denied. Joining admission edit permission required', 403);
@@ -270,13 +279,15 @@ export const requireJoiningActivateAdmission = async (req, res, next) => {
     return errorResponse(res, 'Not authenticated', 401);
   }
 
+  let targetCollegeId = null;
   try {
-    const targetCollegeId = await resolveTargetCollegeId(req);
-    if (canJoiningActivateAdmission(req.user, targetCollegeId)) {
-      return next();
-    }
+    targetCollegeId = await resolveTargetCollegeId(req);
   } catch (error) {
     console.error('requireJoiningActivateAdmission error:', error);
+  }
+
+  if (canJoiningActivateAdmission(req.user, targetCollegeId)) {
+    return next();
   }
 
   return errorResponse(res, 'Access denied. Activate admission permission required', 403);
