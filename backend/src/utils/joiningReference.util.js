@@ -262,6 +262,7 @@ export async function persistLeadReference1(pool, leadId, reference1, options = 
          WHERE id = ?`,
         [ref, row.id]
       );
+      await upsertAdmissionReferenceCache(pool, row.id, ref);
       admissionsUpdated += 1;
     }
   }
@@ -426,11 +427,14 @@ export async function renameReferenceNameGlobally(pool, oldName, newName) {
   } catch {
     /* cache sync best-effort */
   }
-  invalidateReferenceNamesMemoryCache();
-
   try {
-    await ensureReferenceNamesCacheTable(pool);
-    await pool.execute('DELETE FROM reference_names_cache WHERE name_normalized = ?', [matchKey]);
+    await ensureAdmissionReferenceCacheTable(pool);
+    await pool.execute(
+      `UPDATE admission_reference_cache
+       SET reference1 = ?, reference1_norm = ?, updated_at = NOW()
+       WHERE reference1_norm = ?`,
+      [newTrim, normalizeReferenceNameKey(newTrim), matchKey]
+    );
   } catch {
     /* cache sync best-effort */
   }
@@ -515,6 +519,17 @@ export async function clearReferenceNameGlobally(pool, name) {
   try {
     await ensureReferenceNamesCacheTable(pool);
     await pool.execute('DELETE FROM reference_names_cache WHERE name_normalized = ?', [matchKey]);
+  } catch {
+    /* cache sync best-effort */
+  }
+  try {
+    await ensureAdmissionReferenceCacheTable(pool);
+    await pool.execute(
+      `UPDATE admission_reference_cache
+       SET reference1 = '', reference1_norm = '', updated_at = NOW()
+       WHERE reference1_norm = ?`,
+      [matchKey]
+    );
   } catch {
     /* cache sync best-effort */
   }
@@ -778,4 +793,114 @@ export async function getFastDistinctReferenceNames(pool) {
   inMemoryRefNames = names;
   inMemoryRefNamesExpiresAt = Date.now() + REFERENCE_NAMES_MEMORY_TTL_MS;
   return names;
+}
+
+let admRefCacheTablePromise = null;
+let inFlightAdmRefSyncPromise = null;
+
+export async function ensureAdmissionReferenceCacheTable(pool) {
+  if (!admRefCacheTablePromise) {
+    admRefCacheTablePromise = pool
+      .execute(
+        `CREATE TABLE IF NOT EXISTS admission_reference_cache (
+           admission_id CHAR(36) PRIMARY KEY,
+           reference1 VARCHAR(255) NOT NULL DEFAULT '',
+           reference1_norm VARCHAR(255) NOT NULL DEFAULT '',
+           updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+           INDEX idx_arc_ref_norm (reference1_norm)
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+      )
+      .catch((err) => {
+        admRefCacheTablePromise = null;
+        throw err;
+      });
+  }
+  return admRefCacheTablePromise;
+}
+
+export async function upsertAdmissionReferenceCache(pool, admissionId, reference1) {
+  const id = String(admissionId ?? '').trim();
+  if (!id) return;
+  const trimmed = String(reference1 ?? '').trim().slice(0, 255);
+  const norm = normalizeReferenceNameKey(trimmed).slice(0, 255);
+  try {
+    await ensureAdmissionReferenceCacheTable(pool);
+    await pool.execute(
+      `INSERT INTO admission_reference_cache (admission_id, reference1, reference1_norm)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         reference1 = VALUES(reference1),
+         reference1_norm = VALUES(reference1_norm),
+         updated_at = NOW()`,
+      [id, trimmed, norm]
+    );
+    if (trimmed) {
+      await upsertReferenceNameCache(pool, trimmed);
+    }
+  } catch {
+    /* best-effort cache sync */
+  }
+}
+
+export async function syncMissingAdmissionReferenceCache(pool) {
+  if (inFlightAdmRefSyncPromise) return inFlightAdmRefSyncPromise;
+
+  inFlightAdmRefSyncPromise = (async () => {
+    await ensureAdmissionReferenceCacheTable(pool);
+
+    const BATCH_SIZE = 200;
+    while (true) {
+      const [missingRows] = await pool.execute(
+        `SELECT a.id
+         FROM admissions a
+         LEFT JOIN admission_reference_cache arc ON arc.admission_id = a.id
+         WHERE arc.admission_id IS NULL
+         LIMIT ${BATCH_SIZE}`
+      );
+      if (!missingRows || missingRows.length === 0) break;
+
+      const ids = missingRows.map((r) => r.id).filter(Boolean);
+      if (ids.length === 0) break;
+
+      const inMarks = ids.map(() => '?').join(',');
+      const [resolvedRows] = await pool.execute(
+        `SELECT a.id,
+                COALESCE(
+                  NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(a.lead_data) THEN a.lead_data ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.reference1'))), ''),
+                  NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(j.lead_data) THEN j.lead_data ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.reference1'))), ''),
+                  NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(COALESCE(CASE WHEN JSON_VALID(l.dynamic_fields) THEN l.dynamic_fields ELSE JSON_OBJECT() END, JSON_OBJECT()), '$.reference1'))), '')
+                ) AS ref1
+         FROM admissions a
+         LEFT JOIN joinings j ON j.id = a.joining_id
+         LEFT JOIN leads l ON l.id = a.lead_id
+         WHERE a.id IN (${inMarks})`,
+        ids
+      );
+
+      const resolvedMap = new Map(
+        (resolvedRows || []).map((r) => [String(r.id), String(r.ref1 ?? '').trim().slice(0, 255)])
+      );
+      const tuples = ids.map((id) => {
+        const ref1 = resolvedMap.get(String(id)) || '';
+        const norm = normalizeReferenceNameKey(ref1).slice(0, 255);
+        return [id, ref1, norm];
+      });
+      const placeholders = tuples.map(() => '(?, ?, ?)').join(', ');
+      await pool.execute(
+        `INSERT INTO admission_reference_cache (admission_id, reference1, reference1_norm)
+         VALUES ${placeholders}
+         ON DUPLICATE KEY UPDATE
+           reference1 = VALUES(reference1),
+           reference1_norm = VALUES(reference1_norm),
+           updated_at = NOW()`,
+        tuples.flat()
+      );
+
+      if (missingRows.length < BATCH_SIZE) break;
+    }
+  })().finally(() => {
+    inFlightAdmRefSyncPromise = null;
+  });
+
+  return inFlightAdmRefSyncPromise;
 }

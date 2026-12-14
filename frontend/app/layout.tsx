@@ -62,11 +62,9 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const themeServer =
-    process.env.NEXT_PUBLIC_THEME_SERVER ||
-    (process.env.NODE_ENV === "production"
-      ? "https://ui-theme.pydah.edu.in"
-      : "http://localhost:7000");
+  const themeServer = (
+    process.env.NEXT_PUBLIC_THEME_SERVER || "https://ui-theme.pydah.edu.in"
+  ).replace(/\/+$/, "");
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -103,12 +101,6 @@ export default function RootLayout({
           {children}
           <PwaInstallPrompt />
         </Providers>
-        <Script
-          id="pydah-portal-switcher-cdn-script"
-          src="https://crm.pydah.edu.in/portal-switcher.js"
-          data-current-portal="admissions-crm"
-          strategy="afterInteractive"
-        />
       </body>
     </html>
   );

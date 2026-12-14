@@ -954,6 +954,8 @@ const CompletedAdmissionsPage = () => {
     queryFn: async () => admissionAPI.getStatsByReference(pivotReportParams),
     enabled: activeTab === 'reference-list',
     staleTime: 120_000,
+    gcTime: 10 * 60 * 1000,
+    placeholderData: (previousData) => previousData,
   });
 
   const { data: sourceStatsData, isLoading: sourceStatsLoading } = useQuery({

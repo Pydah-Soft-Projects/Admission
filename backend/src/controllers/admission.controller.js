@@ -39,6 +39,8 @@ import {
   getReferenceNameUsage,
   upsertReferenceNameCache,
   getFastDistinctReferenceNames,
+  upsertAdmissionReferenceCache,
+  syncMissingAdmissionReferenceCache,
 } from '../utils/joiningReference.util.js';
 import {
   communicationAddressFromSqlRow,
@@ -146,7 +148,7 @@ const setAdmissionCached = (key, value, ttlMs) => {
   });
 };
 
-const clearAdmissionQueryCache = () => {
+export const clearAdmissionQueryCache = () => {
   admissionQueryCache.clear();
 };
 
@@ -1826,6 +1828,8 @@ export const persistAdmissionReference1 = async (pool, admissionId, reference1, 
   if (ref) {
     await upsertReferenceNameCache(pool, ref);
   }
+  await upsertAdmissionReferenceCache(pool, admissionId, ref);
+  clearAdmissionQueryCache();
 
   return {
     previous,
@@ -5544,22 +5548,25 @@ const sumCountsForCourseColumn = (countsRaw, col) => {
  * into one column (fixes duplicate "DIPLOMA" / B.TECH showing 0).
  */
 const getAdmissionReportCourses = async (primaryPool, whereClause, params) => {
-  let activeCourses = [];
-  try {
-    const secondaryPool = getSecondaryPool();
-    const [rows] = await secondaryPool.execute(
-      'SELECT id, name FROM courses WHERE is_active = 1 ORDER BY name ASC'
-    );
-    activeCourses = rows || [];
-  } catch (err) {
-    console.error(
-      'getAdmissionReportCourses: secondary courses query failed, using primary:',
-      err?.message || err
-    );
-    const [rows] = await primaryPool.execute(
-      'SELECT id, name FROM courses WHERE is_active = 1 ORDER BY name ASC'
-    );
-    activeCourses = rows || [];
+  let activeCourses = getAdmissionCached('admission-report-active-courses');
+  if (!Array.isArray(activeCourses)) {
+    try {
+      const secondaryPool = getSecondaryPool();
+      const [rows] = await secondaryPool.execute(
+        'SELECT id, name FROM courses WHERE is_active = 1 ORDER BY name ASC'
+      );
+      activeCourses = rows || [];
+    } catch (err) {
+      console.error(
+        'getAdmissionReportCourses: secondary courses query failed, using primary:',
+        err?.message || err
+      );
+      const [rows] = await primaryPool.execute(
+        'SELECT id, name FROM courses WHERE is_active = 1 ORDER BY name ASC'
+      );
+      activeCourses = rows || [];
+    }
+    setAdmissionCached('admission-report-active-courses', activeCourses, ADMISSION_CACHE_TTL.collegeCoursesMs);
   }
 
   const [distinctCourseRows] = await primaryPool.execute(
@@ -5733,6 +5740,7 @@ export const renameDistinctReferenceName = async (req, res) => {
 
     const pool = getPool();
     const result = await renameReferenceNameGlobally(pool, oldName, newName);
+    clearAdmissionQueryCache();
 
     return successResponse(
       res,
@@ -5770,6 +5778,7 @@ export const hideDistinctReferenceName = async (req, res) => {
       clearResult = await clearReferenceNameGlobally(pool, name);
     }
     const result = await hideReferenceNameFromPicker(pool, name, req.user?.id);
+    clearAdmissionQueryCache();
 
     return successResponse(
       res,
@@ -5794,18 +5803,162 @@ const normalizeReferenceNameKey = (value) =>
     .trim()
     .toLowerCase();
 
+const HRMS_REF_META_CACHE_TTL_MS = 5 * 60 * 1000;
+const HRMS_REF_META_DB_REFRESH_TTL_MS = 30 * 60 * 1000;
+const hrmsRefMetaCache = new Map();
+let hrmsRefMetaTablePromise = null;
+let inFlightHrmsRefBgRefresh = false;
+
+export const clearReferenceHrmsMetaMemoryCache = () => {
+  hrmsRefMetaCache.clear();
+};
+
+const ensureHrmsRefMetaCacheTable = async (pool) => {
+  if (!hrmsRefMetaTablePromise) {
+    hrmsRefMetaTablePromise = pool
+      .execute(
+        `CREATE TABLE IF NOT EXISTS reference_hrms_meta_cache (
+           reference_key VARCHAR(255) PRIMARY KEY,
+           department VARCHAR(255) NULL,
+           designation VARCHAR(255) NULL,
+           updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+      )
+      .catch((err) => {
+        hrmsRefMetaTablePromise = null;
+        throw err;
+      });
+  }
+  return hrmsRefMetaTablePromise;
+};
+
+const persistHrmsRefMetaRowsToDb = async (pool, entries) => {
+  if (!entries.length) return;
+  await ensureHrmsRefMetaCacheTable(pool);
+  const BATCH = 200;
+  for (let i = 0; i < entries.length; i += BATCH) {
+    const chunk = entries.slice(i, i + BATCH);
+    const placeholders = chunk.map(() => '(?, ?, ?)').join(', ');
+    const params = chunk.flatMap(([key, meta]) => [
+      key.slice(0, 255),
+      meta?.department ? String(meta.department).slice(0, 255) : null,
+      meta?.designation ? String(meta.designation).slice(0, 255) : null,
+    ]);
+    await pool.execute(
+      `INSERT INTO reference_hrms_meta_cache (reference_key, department, designation)
+       VALUES ${placeholders}
+       ON DUPLICATE KEY UPDATE
+         department = VALUES(department),
+         designation = VALUES(designation),
+         updated_at = NOW()`,
+      params
+    );
+  }
+};
+
+const refreshHrmsRefMetaInBackground = (pool, keys) => {
+  if (!keys.length || inFlightHrmsRefBgRefresh) return;
+  inFlightHrmsRefBgRefresh = true;
+  void (async () => {
+    try {
+      const fetched = await buildHrmsEmployeeMetaByReferenceKeys(
+        keys,
+        'getAdmissionStatsByReference-bg'
+      );
+      const expiresAt = Date.now() + HRMS_REF_META_CACHE_TTL_MS;
+      const entries = keys.map((key) => {
+        const meta = fetched.get(key) || null;
+        hrmsRefMetaCache.set(key, { meta, expiresAt });
+        return [key, meta];
+      });
+      await persistHrmsRefMetaRowsToDb(pool, entries);
+    } catch (err) {
+      console.warn('Background reference_hrms_meta_cache refresh failed:', err?.message || err);
+    } finally {
+      inFlightHrmsRefBgRefresh = false;
+    }
+  })();
+};
+
 /** Match reference display names directly to HRMS employees (read-only Dept / Designation). */
-const enrichReferenceStatsRowsWithUserMeta = async (rows) => {
+const enrichReferenceStatsRowsWithUserMeta = async (rows, pool) => {
   if (!rows?.length) return rows;
 
   const referenceKeys = rows
     .map((row) => normalizeReferenceNameKey(row.name))
     .filter((key) => key && key !== '(not specified)');
 
-  const hrmsMetaByKey = await buildHrmsEmployeeMetaByReferenceKeys(
-    referenceKeys,
-    'getAdmissionStatsByReference'
-  );
+  const now = Date.now();
+  const hrmsMetaByKey = new Map();
+  const missingFromMemory = [];
+
+  for (const key of new Set(referenceKeys)) {
+    const cached = hrmsRefMetaCache.get(key);
+    if (cached && now < cached.expiresAt) {
+      if (cached.meta) hrmsMetaByKey.set(key, cached.meta);
+    } else {
+      missingFromMemory.push(key);
+    }
+  }
+
+  let missingFromDb = missingFromMemory;
+  const staleDbKeys = [];
+
+  if (missingFromMemory.length > 0 && pool) {
+    try {
+      await ensureHrmsRefMetaCacheTable(pool);
+      const inMarks = missingFromMemory.map(() => '?').join(',');
+      const [dbRows] = await pool.execute(
+        `SELECT reference_key, department, designation, updated_at
+         FROM reference_hrms_meta_cache
+         WHERE reference_key IN (${inMarks})`,
+        missingFromMemory
+      );
+      const foundSet = new Set();
+      const expiresAt = Date.now() + HRMS_REF_META_CACHE_TTL_MS;
+      for (const dbRow of dbRows || []) {
+        const key = String(dbRow.reference_key ?? '').trim().toLowerCase();
+        if (!key) continue;
+        foundSet.add(key);
+        const meta =
+          dbRow.department || dbRow.designation
+            ? {
+                department: dbRow.department ?? null,
+                designation: dbRow.designation ?? null,
+              }
+            : null;
+        hrmsRefMetaCache.set(key, { meta, expiresAt });
+        if (meta) hrmsMetaByKey.set(key, meta);
+        const updatedAtMs = dbRow.updated_at ? new Date(dbRow.updated_at).getTime() : 0;
+        if (!updatedAtMs || now - updatedAtMs > HRMS_REF_META_DB_REFRESH_TTL_MS) {
+          staleDbKeys.push(key);
+        }
+      }
+      missingFromDb = missingFromMemory.filter((k) => !foundSet.has(k));
+    } catch {
+      /* fallback to direct HRMS lookup */
+    }
+  }
+
+  if (missingFromDb.length > 0) {
+    const fetchedMetaByKey = await buildHrmsEmployeeMetaByReferenceKeys(
+      missingFromDb,
+      'getAdmissionStatsByReference'
+    );
+    const expiresAt = Date.now() + HRMS_REF_META_CACHE_TTL_MS;
+    const toPersist = [];
+    for (const key of missingFromDb) {
+      const meta = fetchedMetaByKey.get(key) || null;
+      hrmsRefMetaCache.set(key, { meta, expiresAt });
+      if (meta) hrmsMetaByKey.set(key, meta);
+      toPersist.push([key, meta]);
+    }
+    if (pool && toPersist.length > 0) {
+      void persistHrmsRefMetaRowsToDb(pool, toPersist).catch(() => {});
+    }
+  } else if (staleDbKeys.length > 0 && pool) {
+    refreshHrmsRefMetaInBackground(pool, staleDbKeys);
+  }
 
   return rows.map((row) => {
     const key = normalizeReferenceNameKey(row.name);
@@ -5818,20 +5971,20 @@ const enrichReferenceStatsRowsWithUserMeta = async (rows) => {
   });
 };
 
-const appendReferencePivotMatchFilter = (conditions, params, { referenceKey, rawName, unspecified }) => {
+const appendCachedReferencePivotMatchFilter = (conditions, params, { referenceKey, rawName, unspecified }) => {
   if (unspecified) {
-    conditions.push(`${SQL_A_EFFECTIVE_REFERENCE1} IS NULL`);
+    conditions.push(`NULLIF(arc.reference1, '') IS NULL`);
     return;
   }
   const key = String(referenceKey ?? '').trim();
   if (key) {
-    conditions.push(`COALESCE(${SQL_A_EFFECTIVE_REFERENCE1}, '__none__') = ?`);
+    conditions.push(`COALESCE(NULLIF(arc.reference1, ''), '__none__') = ?`);
     params.push(key);
     return;
   }
   const name = String(rawName ?? '').trim();
   if (name) {
-    conditions.push(`LOWER(TRIM(${SQL_A_EFFECTIVE_REFERENCE1})) = ?`);
+    conditions.push(`arc.reference1_norm = ?`);
     params.push(normalizeReferenceNameKey(name));
   }
 };
@@ -5854,12 +6007,13 @@ export const getAdmissionStatsByReferenceAdmissions = async (req, res) => {
     }
 
     const pool = getPool();
+    await syncMissingAdmissionReferenceCache(pool);
     const { conditions, params } = await buildAdmissionPivotFilters(req.query);
-    appendReferencePivotMatchFilter(conditions, params, { referenceKey, rawName, unspecified });
+    appendCachedReferencePivotMatchFilter(conditions, params, { referenceKey, rawName, unspecified });
 
     const limit = Math.min(Math.max(Number(req.query?.limit) || 500, 1), 500);
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const pivotFrom = `FROM admissions a ${SQL_ADMISSION_PIVOT_JOINS}`;
+    const pivotFrom = `FROM admissions a LEFT JOIN admission_reference_cache arc ON arc.admission_id = a.id`;
 
     const [countRows] = await pool.execute(
       `SELECT COUNT(*) AS total ${pivotFrom} ${whereClause}`,
@@ -5951,25 +6105,39 @@ export const getAdmissionStatsByReferenceAdmissions = async (req, res) => {
  */
 export const getAdmissionStatsByReference = async (req, res) => {
   try {
+    const cacheKey = `stats:by-reference:${stableStringify(req.query || {})}`;
+    const cached = getAdmissionCached(cacheKey);
+    if (cached) {
+      return successResponse(
+        res,
+        cached,
+        'Admission reference stats retrieved successfully',
+        200
+      );
+    }
+
     const pool = getPool();
+    await syncMissingAdmissionReferenceCache(pool);
+
     const { conditions, params } = await buildAdmissionPivotFilters(req.query);
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    const courses = await getAdmissionReportCourses(pool, whereClause, params);
-
-    const pivotFrom = `FROM admissions a ${SQL_ADMISSION_PIVOT_JOINS}`;
-    const [agg] = await pool.execute(
-      `SELECT
-         COALESCE(${SQL_A_EFFECTIVE_REFERENCE1}, '__none__') AS referenceKey,
-         MAX(${SQL_A_EFFECTIVE_REFERENCE1}) AS referenceName,
-         ${SQL_A_EFF_COURSE_ID} AS courseId,
-         ${SQL_A_BTECH_LATERAL_TRACK} AS lateralTrack,
-         COUNT(*) AS cnt
-       ${pivotFrom}
-       ${whereClause}
-       GROUP BY COALESCE(${SQL_A_EFFECTIVE_REFERENCE1}, '__none__'), ${SQL_A_EFF_COURSE_ID}, ${SQL_A_BTECH_LATERAL_TRACK}`,
-      params
-    );
+    const [courses, [agg]] = await Promise.all([
+      getAdmissionReportCourses(pool, whereClause, params),
+      pool.execute(
+        `SELECT
+           COALESCE(NULLIF(arc.reference1, ''), '__none__') AS referenceKey,
+           MAX(NULLIF(arc.reference1, '')) AS referenceName,
+           ${SQL_A_EFF_COURSE_ID} AS courseId,
+           ${SQL_A_BTECH_LATERAL_TRACK} AS lateralTrack,
+           COUNT(*) AS cnt
+         FROM admissions a
+         LEFT JOIN admission_reference_cache arc ON arc.admission_id = a.id
+         ${whereClause}
+         GROUP BY COALESCE(NULLIF(arc.reference1, ''), '__none__'), ${SQL_A_EFF_COURSE_ID}, ${SQL_A_BTECH_LATERAL_TRACK}`,
+        params
+      ),
+    ]);
 
     const byReference = new Map();
     for (const row of agg) {
@@ -6009,11 +6177,13 @@ export const getAdmissionStatsByReference = async (req, res) => {
         };
       });
 
-    const enrichedRows = await enrichReferenceStatsRowsWithUserMeta(rows);
+    const enrichedRows = await enrichReferenceStatsRowsWithUserMeta(rows, pool);
+    const payload = { courses, rows: enrichedRows };
+    setAdmissionCached(cacheKey, payload, ADMISSION_CACHE_TTL.statsAuxMs);
 
     return successResponse(
       res,
-      { courses, rows: enrichedRows },
+      payload,
       'Admission reference stats retrieved successfully',
       200
     );

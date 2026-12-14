@@ -77,10 +77,25 @@ export const registerServiceWorker = async (): Promise<ServiceWorkerRegistration
     return registration;
   }
 
+  const swUrl = process.env.NODE_ENV === 'development' ? '/custom-sw.js' : '/sw.js';
+
   try {
+    // In Next.js dev mode, remove stale Workbox /sw.js registrations from prior builds so precaching doesn't 404.
+    if (process.env.NODE_ENV === 'development') {
+      const existingRegs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(
+        existingRegs
+          .filter((reg) => {
+            const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+            return scriptUrl.endsWith('/sw.js');
+          })
+          .map((reg) => reg.unregister())
+      );
+    }
+
     // First, check if the service worker file is accessible
     try {
-      const response = await fetch('/sw.js', { method: 'HEAD' });
+      const response = await fetch(swUrl, { method: 'HEAD' });
       if (!response.ok) {
         throw new Error(`Service worker file not accessible: ${response.status} ${response.statusText}`);
       }
@@ -93,7 +108,7 @@ export const registerServiceWorker = async (): Promise<ServiceWorkerRegistration
       throw new Error(`Service worker file not found or not accessible: ${fetchError?.message || 'Unknown error'}`);
     }
 
-    registration = await navigator.serviceWorker.register('/sw.js', {
+    registration = await navigator.serviceWorker.register(swUrl, {
       scope: '/',
     });
 
@@ -169,8 +184,10 @@ export const subscribeToPushNotifications = async (): Promise<PushSubscription |
       return null;
     }
 
-    // Register service worker
+    // Register service worker and ensure an active worker is ready before subscribing
     const swRegistration = await registerServiceWorker();
+    const readyRegistration = swRegistration.active ? swRegistration : await navigator.serviceWorker.ready;
+    registration = readyRegistration;
 
     // Get VAPID public key
     const publicKey = await getVapidPublicKey();
@@ -190,7 +207,7 @@ export const subscribeToPushNotifications = async (): Promise<PushSubscription |
     const applicationServerKey = urlBase64ToUint8Array(publicKey);
 
     // Subscribe to push
-    const subscription = await swRegistration.pushManager.subscribe({
+    const subscription = await readyRegistration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: applicationServerKey as BufferSource,
     });

@@ -13,6 +13,7 @@ import {
   persistAdmissionPhase,
   persistAdmissionCourseBranchUpdate,
   appendAdmissionApplicationEditHistory,
+  clearAdmissionQueryCache,
 } from './admission.controller.js';
 import {
   computeApplicationFieldChanges,
@@ -40,6 +41,7 @@ import {
   resolveReference1ForLead,
   readReference1FromDynamicFields,
   upsertReferenceNameCache,
+  upsertAdmissionReferenceCache,
 } from '../utils/joiningReference.util.js';
 import {
   buildOverallConcessionLinesFromBuilder,
@@ -2759,6 +2761,12 @@ export const saveJoiningDraft = async (req, res) => {
     if (payload.reference1 !== undefined) {
       const ref = String(payload.reference1 ?? '').trim();
       if (ref) void upsertReferenceNameCache(pool, ref);
+      if (joiningIdToUse) {
+        void pool
+          .execute('DELETE FROM admission_reference_cache WHERE admission_id IN (SELECT id FROM admissions WHERE joining_id = ?)', [joiningIdToUse])
+          .catch(() => {});
+      }
+      clearAdmissionQueryCache();
       finalPayload.leadData = {
         ...(finalPayload.leadData && typeof finalPayload.leadData === 'object' ? finalPayload.leadData : {}),
         reference1: ref,
@@ -4192,6 +4200,8 @@ export const approveJoining = async (req, res) => {
     );
 
     await connection.commit();
+    await upsertAdmissionReferenceCache(pool, admissionId, String(leadDataSnapshot?.reference1 ?? '').trim());
+    clearAdmissionQueryCache();
 
     // HMS bus/hostel sync now that admission number exists (Step 3 hostel may have been skipped earlier).
     try {
