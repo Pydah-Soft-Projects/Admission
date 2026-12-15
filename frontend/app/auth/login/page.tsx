@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -14,7 +14,6 @@ import { auth } from '@/lib/auth';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { LoginLottie } from '@/components/LoginLottie';
 import { ForgotPasswordModal } from '@/components/auth/ForgotPasswordModal';
 import { getFirstAccessiblePage, isEmployeeRole } from '@/constants/permissions';
 import type { User } from '@/types';
@@ -72,32 +71,8 @@ function LoginPageContent() {
     resolver: zodResolver(loginSchema),
   });
 
-  // Check for SSO token in URL on mount
-  useEffect(() => {
-    const token = searchParams.get('token');
-
-    if (token) {
-      // Ensure portal-switcher.js CDN is loaded to register <pydah-sso-loader />
-      const scriptId = 'pydah-portal-switcher-cdn-script';
-      if (typeof document !== 'undefined' && !document.getElementById(scriptId)) {
-        const script = document.createElement('script');
-        script.id = scriptId;
-        script.src = 'https://crm.pydah.edu.in/portal-switcher.js';
-        script.async = true;
-        script.setAttribute('data-current-portal', 'admissions-crm');
-        document.body.appendChild(script);
-      }
-
-      // SSO token found - handle SSO login
-      handleSSOLogin(token);
-    } else {
-      // No token - show normal login form
-      setShowLoginForm(true);
-    }
-  }, [searchParams]);
-
   // Handle SSO login flow
-  async function handleSSOLogin(encryptedToken: string) {
+  const handleSSOLogin = useCallback(async (encryptedToken: string) => {
     setIsVerifying(true);
     setError(null);
 
@@ -155,7 +130,31 @@ function LoginPageContent() {
     } finally {
       setIsVerifying(false);
     }
-  }
+  }, [router, searchParams]);
+
+  // Check for SSO token in URL on mount
+  useEffect(() => {
+    const token = searchParams.get('token');
+
+    if (token) {
+      // Ensure portal-switcher.js CDN is loaded to register <pydah-sso-loader />
+      const scriptId = 'pydah-portal-switcher-cdn-script';
+      if (typeof document !== 'undefined' && !document.getElementById(scriptId)) {
+        const script = document.createElement('script');
+        script.id = scriptId;
+        script.src = 'https://crm.pydah.edu.in/portal-switcher.js';
+        script.async = true;
+        script.setAttribute('data-current-portal', 'admissions-crm');
+        document.body.appendChild(script);
+      }
+
+      // SSO token found - handle SSO login
+      handleSSOLogin(token);
+    } else {
+      // No token - show normal login form
+      setShowLoginForm(true);
+    }
+  }, [searchParams, handleSSOLogin]);
 
   const onSubmit = async (data: LoginFormData) => {
     setIsLoading(true);
@@ -215,7 +214,7 @@ function LoginPageContent() {
   // Show error state if SSO verification failed and no login form should be shown
   if (error && !showLoginForm) {
     return (
-      <div style={{ backgroundColor: '#f9fafb' }} className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
+      <div className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden bg-[#f9fafb]">
         <div className="text-center relative z-10">
           <div className="max-w-md w-full">
             <Card className="bg-white border border-gray-200 shadow-xl">
@@ -241,43 +240,66 @@ function LoginPageContent() {
   // Show normal login form: Centered card layout with warm palette matching the image
   return (
     <div className="min-h-screen flex items-center justify-center lg:justify-end relative overflow-hidden bg-[#fdfcfb] px-4 sm:px-12 lg:px-24">
-      {/* Background Image with Warm Overlay */}
+      {/* Background Image */}
       <div className="absolute inset-0 z-0">
         <Image
           src="/Admission-cell-login-background.jpg"
           alt="Background"
           fill
-          priority
+          sizes="100vw"
+          preload
           className="object-cover"
         />
-        {/* Warm Overlay to match wood and cream tones */}
-        <div className="absolute inset-0 bg-gradient-to-b from-amber-50/10 via-white/10 to-amber-100/10" />
-        <div className="absolute inset-0 bg-black/10" />
       </div>
 
       <div className="relative z-10 w-full max-w-md">
-        <Card className="bg-white/70 backdrop-blur-xl border border-white/40 shadow-2xl p-6 sm:p-8">
+        <Card className="bg-white/75 backdrop-blur-xl border border-white/50 shadow-2xl rounded-3xl p-6 sm:p-8">
           <Link
             href="/"
-            className="absolute top-6 left-6 inline-flex p-2 rounded-full hover:bg-black/5 text-slate-400 hover:text-orange-600 transition-all duration-200 ease-in-out group z-10"
+            className="absolute top-6 left-6 inline-flex p-2 rounded-full hover:bg-black/5 text-[#1e3352]/80 hover:text-[#ea580c] transition-all duration-200 ease-in-out group z-10"
             title="Go to Home"
           >
-            <Home className="w-5 h-5 transform group-hover:scale-110" />
+            <Home className="size-5 group-hover:scale-110" />
           </Link>
 
-          <div className="text-center mb-8 pt-4 flex flex-col items-center">
-            <Image
-              src="/campo-logos/campo-dark-logo.png"
-              alt="Campo"
-              width={130}
-              height={38}
-              className="h-9 w-auto object-contain mb-3 rounded-md shadow-xs"
-              priority
-            />
-            <h2 className="text-2xl font-bold tracking-tight">
-              <span className="text-orange-600">Admissions</span> <span className="text-black">Portal</span>
+          <div className="text-center mb-7 pt-2 flex flex-col items-center">
+            <div className="flex items-center justify-center gap-2.5 mb-4 select-none">
+              <svg
+                viewBox="0 0 100 100"
+                className="size-12 shrink-0"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="campo-c-main" x1="30%" y1="0%" x2="35%" y2="100%">
+                    <stop offset="0%" stopColor="#52d6ec" />
+                    <stop offset="55%" stopColor="#269ce4" />
+                    <stop offset="100%" stopColor="#1b5ed4" />
+                  </linearGradient>
+                  <linearGradient id="campo-c-swoosh" x1="15%" y1="30%" x2="85%" y2="100%">
+                    <stop offset="0%" stopColor="#1e6ee0" />
+                    <stop offset="100%" stopColor="#123aa3" />
+                  </linearGradient>
+                  <clipPath id="campo-c-clip">
+                    <path d="M 86 24.8 A 44 44 0 1 0 86 75.2 L 66.8 61.8 A 20.5 20.5 0 1 1 66.8 38.2 Z" />
+                  </clipPath>
+                </defs>
+                <g clipPath="url(#campo-c-clip)">
+                  <rect x="0" y="0" width="100" height="100" fill="url(#campo-c-main)" />
+                  <path
+                    d="M 50 50 L 33 61 Q 29 76 37 96 L 100 98 L 100 55 Z"
+                    fill="url(#campo-c-swoosh)"
+                  />
+                </g>
+              </svg>
+              <div className="flex flex-col items-start text-left leading-[0.95] text-[#0e254b]">
+                <span className="text-[22px] font-extrabold! tracking-tight">CAMPO</span>
+                <span className="text-[22px] font-extrabold! tracking-tight">GROUP</span>
+              </div>
+            </div>
+            <h2 className="text-2xl font-bold! tracking-tight">
+              <span className="text-[#ea580c]">Admissions</span> <span className="text-[#0e254b]">Portal</span>
             </h2>
-            <p className="mt-1 text-sm text-slate-600 font-medium">Sign in to your account</p>
+            <p className="mt-1 text-sm text-slate-700 font-medium">Sign in to your account</p>
           </div>
 
           {error && (
@@ -288,32 +310,32 @@ function LoginPageContent() {
 
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
             <Input
-              label="Email or Mobile Number"
+              label={<span className="text-[#1e3352]">Email or Mobile Number</span>}
               type="text"
               placeholder="Enter email or mobile number"
               error={errors.email?.message}
               {...register('email')}
-              className="bg-white/50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-orange-500/50"
+              className="bg-white/90 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-orange-500/50"
             />
 
             <Input
-              label="Password"
+              label={<span className="text-[#1e3352]">Password</span>}
               type={showPassword ? 'text' : 'password'}
               placeholder="Enter your password"
               error={errors.password?.message}
               {...register('password')}
-              className="bg-white/50 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-orange-500/50"
+              className="bg-white/90 border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-orange-500/50"
               rightElement={
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 transition-colors focus:outline-none"
+                  className="p-1.5 text-[#1e3352]/80 hover:text-[#0e254b] transition-colors focus:outline-none"
                   title={showPassword ? 'Hide password' : 'Show password'}
                 >
                   {showPassword ? (
-                    <EyeOff className="w-5 h-5" />
+                    <EyeOff className="size-5" />
                   ) : (
-                    <Eye className="w-5 h-5" />
+                    <Eye className="size-5" />
                   )}
                 </button>
               }
@@ -323,7 +345,7 @@ function LoginPageContent() {
               <button
                 type="button"
                 onClick={() => setShowForgotPassword(true)}
-                className="text-sm font-semibold text-orange-600 hover:text-orange-700 hover:underline transition-colors"
+                className="text-sm font-semibold text-[#ea580c] hover:text-orange-700 hover:underline transition-colors"
               >
                 Forgot Password?
               </button>
@@ -334,16 +356,13 @@ function LoginPageContent() {
               variant="primary"
               size="lg"
               isLoading={isLoading}
-              className="w-full bg-orange-600 hover:bg-orange-700 shadow-lg shadow-orange-200 transition-all py-4 text-base font-bold text-white border-none"
+              className="w-full rounded-xl bg-[#f95700] hover:bg-[#ea580c] shadow-md shadow-orange-500/20 transition-all py-3.5 text-base font-bold! text-white border-none"
             >
               {isLoading ? 'Signing In...' : 'Sign In'}
             </Button>
           </form>
         </Card>
       </div>
-
-      {/* Bottom accent line - Warm Gradient */}
-      <div className="absolute bottom-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-orange-400 to-transparent opacity-60" />
 
       {/* Forgot Password Modal */}
       <ForgotPasswordModal
@@ -357,9 +376,9 @@ function LoginPageContent() {
 export default function LoginPage() {
   return (
     <Suspense fallback={
-      <div style={{ backgroundColor: '#f9fafb' }} className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
+      <div className="min-h-screen flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden bg-[#f9fafb]">
         <div className="text-center relative z-10">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#ea580c] mx-auto"></div>
+          <div className="animate-spin rounded-full size-12 border-b-2 border-[#ea580c] mx-auto"></div>
           <p className="mt-4 text-gray-600">Loading...</p>
         </div>
       </div>
