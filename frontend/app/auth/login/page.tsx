@@ -179,7 +179,7 @@ function LoginPageContent() {
 
 
 
-      
+
       // Set auth data (regular login - not SSO)
       auth.setAuth(token, user, false);
 
@@ -236,14 +236,14 @@ function LoginPageContent() {
 
 
 
-  
+
   // Show normal login form: Centered card layout with warm palette matching the image
   return (
     <div className="min-h-screen flex items-center justify-center lg:justify-end relative overflow-hidden bg-[#fdfcfb] px-4 sm:px-12 lg:px-24">
       {/* Background Image */}
       <div className="absolute inset-0 z-0">
         <Image
-          src="/Admission-cell-login-background.jpg"
+          src="/Admission-cell-login-background.webp"
           alt="Background"
           fill
           sizes="100vw"
