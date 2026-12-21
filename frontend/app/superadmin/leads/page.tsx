@@ -226,6 +226,22 @@ export default function LeadsPage() {
     }
   }, [user]);
 
+  const academicYearOptions = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    const defaultYears = [
+      currentYear + 2,
+      currentYear + 1,
+      currentYear,
+      currentYear - 1,
+      currentYear - 2,
+      currentYear - 3,
+    ];
+    const fromApi = Array.isArray(filterOptions?.academicYears)
+      ? filterOptions.academicYears.map(Number).filter((n) => Number.isFinite(n))
+      : [];
+    return Array.from(new Set([...defaultYears, ...fromApi])).sort((a, b) => b - a);
+  }, [filterOptions?.academicYears]);
+
   const quotaOptions = useMemo(
     () =>
       mergeQuotaSelectOptions(
@@ -1115,7 +1131,7 @@ export default function LeadsPage() {
                   onChange={(e) => handleFilterChange('academicYear', e.target.value ? Number(e.target.value) : undefined)}
                 >
                   <option value="">All Years</option>
-                  {filterOptions?.academicYears?.map((year) => (
+                  {academicYearOptions.map((year) => (
                     <option key={year} value={year}>
                       {year}
                     </option>

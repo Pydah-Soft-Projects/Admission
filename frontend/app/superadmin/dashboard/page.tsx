@@ -234,10 +234,21 @@ export default function SuperAdminDashboard() {
     staleTime: 120_000,
   });
   const filterOptions = filterOptionsData?.data || filterOptionsData;
-  const academicYearOptions = filterOptions?.academicYears ?? (() => {
-    const y = new Date().getFullYear();
-    return [y, y - 1, y - 2, y - 3];
-  })();
+  const academicYearOptions = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    const defaultYears = [
+      currentYear + 2,
+      currentYear + 1,
+      currentYear,
+      currentYear - 1,
+      currentYear - 2,
+      currentYear - 3,
+    ];
+    const fromApi = Array.isArray(filterOptions?.academicYears)
+      ? filterOptions.academicYears.map(Number).filter((n: number) => Number.isFinite(n))
+      : [];
+    return Array.from(new Set([...defaultYears, ...fromApi])).sort((a, b) => b - a);
+  }, [filterOptions?.academicYears]);
 
   const {
     data: overviewData,

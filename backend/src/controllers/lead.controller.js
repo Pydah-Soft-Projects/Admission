@@ -61,6 +61,32 @@ const setCached = (key, value, ttlMs) => {
   });
 };
 
+const clearFilterOptionsCache = () => {
+  for (const key of queryCache.keys()) {
+    if (key.startsWith('filter-options:')) {
+      queryCache.delete(key);
+    }
+  }
+};
+
+const resolveLeadAcademicYearInput = (directValue, dynamicFieldsObj) => {
+  let raw = directValue;
+  if (
+    (raw === undefined || raw === null || String(raw).trim() === '') &&
+    dynamicFieldsObj &&
+    typeof dynamicFieldsObj === 'object'
+  ) {
+    const key = Object.keys(dynamicFieldsObj).find((k) =>
+      ['academic_year', 'academicyear', 'academic year'].includes(k.toLowerCase())
+    );
+    if (key) raw = dynamicFieldsObj[key];
+  }
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const num = Number(String(raw).trim());
+  if (!Number.isFinite(num) || num < 2000 || num > 2100) return null;
+  return Math.trunc(num);
+};
+
 const getCachedCount = async (pool, sql, params, ttlMs, scopeKey) => {
   const key = `count:${scopeKey}:${sql}:${stableStringify(params)}`;
   const cached = getCached(key);
@@ -818,6 +844,8 @@ export const createPublicLead = async (req, res) => {
       source,
       address,
       isNRI,
+      academicYear,
+      academic_year,
       // UTM Parameters (can come from body or query params)
       utm_source,
       utmSource,
@@ -882,6 +910,7 @@ export const createPublicLead = async (req, res) => {
  
     // If UTM source exists, use it as the lead source
     const leadSource = finalUtmSource ? String(finalUtmSource).trim() : (source || 'Public Form');
+    const finalAcademicYear = resolveLeadAcademicYearInput(academicYear ?? academic_year, dynamicFields);
 
     const pool = getPool();
     const leadId = uuidv4();
@@ -892,9 +921,9 @@ export const createPublicLead = async (req, res) => {
         id, enquiry_number, name, phone, email, father_name, mother_name, father_phone,
         hall_ticket_number, village, address, course_interested, district, mandal, state,
         is_nri, gender, \`rank\`, inter_college, quota, application_status,
-        dynamic_fields, lead_status, source, utm_source, utm_medium, utm_campaign,
+        dynamic_fields, lead_status, source, academic_year, utm_source, utm_medium, utm_campaign,
         utm_term, utm_content, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
       [
         leadId,
         enquiryNumber,
@@ -927,6 +956,7 @@ export const createPublicLead = async (req, res) => {
         JSON.stringify(dynamicFields || {}),
         'New',
         leadSource,
+        finalAcademicYear,
         finalUtmSource ? String(finalUtmSource).trim() : null,
         utmMedium ? String(utmMedium).trim() : null,
         utmCampaign ? String(utmCampaign).trim() : null,
@@ -934,6 +964,9 @@ export const createPublicLead = async (req, res) => {
         utmContent ? String(utmContent).trim() : null,
       ]
     );
+    if (finalAcademicYear !== null) {
+      clearFilterOptionsCache();
+    }
 
     // Fetch created lead
     const [leads] = await pool.execute(
@@ -982,6 +1015,8 @@ export const createLead = async (req, res) => {
       source,
       address, // Added address to destructuring
       studentGroup,
+      academicYear,
+      academic_year,
     } = req.body;
 
     // Helper function to extract a value from direct fields or dynamicFields
@@ -1092,6 +1127,7 @@ export const createLead = async (req, res) => {
 
     // Resolved lead status: if assigned to anyone, it becomes "Assigned"
     const finalLeadStatus = (assignedTo || assignedToPro) ? 'Assigned' : 'New';
+    const finalAcademicYear = resolveLeadAcademicYearInput(academicYear ?? academic_year, dynamicFields);
 
     // Insert lead
     await pool.execute(
@@ -1099,11 +1135,11 @@ export const createLead = async (req, res) => {
         id, enquiry_number, name, phone, email, father_name, mother_name, father_phone,
         hall_ticket_number, village, address, course_interested, district, mandal, state,
         gender, \`rank\`, inter_college, quota, application_status,
-        dynamic_fields, lead_status, source, student_group, uploaded_by, 
+        dynamic_fields, lead_status, source, student_group, academic_year, uploaded_by, 
         assigned_to, assigned_at, assigned_by,
         assigned_to_pro, pro_assigned_at, pro_assigned_by,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
       [
         leadId,
         enquiryNumber,
@@ -1129,6 +1165,7 @@ export const createLead = async (req, res) => {
         finalLeadStatus,
         source || 'Manual Entry',
         finalStudentGroup,
+        finalAcademicYear,
         userId,
         assignedTo,
         assignedAt,
@@ -1138,6 +1175,9 @@ export const createLead = async (req, res) => {
         proAssignedBy,
       ]
     );
+    if (finalAcademicYear !== null) {
+      clearFilterOptionsCache();
+    }
 
     // Fetch created lead
     const [leads] = await pool.execute(
@@ -1528,6 +1568,9 @@ export const updateLead = async (req, res) => {
         `UPDATE leads SET ${updateFields.join(', ')} WHERE id = ?`,
         updateValues
       );
+      if (academicYear !== undefined) {
+        clearFilterOptionsCache();
+      }
     }
 
     // Create activity logs
@@ -2166,7 +2209,7 @@ export const getFilterOptions = async (req, res) => {
       conditions.push('academic_year = ?');
       params.push(academicYearFilter);
     }
-    const privateCacheKey = `filter-options:private:v2-sources:${stableStringify({
+    const privateCacheKey = `filter-options:private:v3-future-years:${stableStringify({
       roleName: req.user.roleName,
       userId: adminLike ? 'admin-like' : userId,
       districtFilter,
@@ -2268,7 +2311,7 @@ export const getFilterOptions = async (req, res) => {
     ]);
     const academicYears = academicYearsRows.map(r => r.academic_year).filter(Boolean);
     const currentYear = new Date().getFullYear();
-    for (let y = currentYear; y >= currentYear - 3; y -= 1) {
+    for (let y = currentYear + 2; y >= currentYear - 3; y -= 1) {
       if (!academicYears.includes(y)) academicYears.unshift(y);
     }
     academicYears.sort((a, b) => b - a);
