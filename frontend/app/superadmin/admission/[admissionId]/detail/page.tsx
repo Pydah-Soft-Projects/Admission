@@ -58,6 +58,7 @@ import {
   pickJoiningCourseQuotaRegistrationEntries,
   pickJoiningStudentProfileRegistrationEntries,
 } from '@/lib/joiningApplicationViewDisplay';
+import { parseCasteCatalogResponse } from '@/lib/casteCatalog';
 
 const formatCurrency = (amount?: number | null) => {
   if (amount === undefined || amount === null || Number.isNaN(amount)) {
@@ -677,6 +678,29 @@ export default function AdmissionDetailPage() {
     return inner as CertificateGuidance;
   }, [certificateGuidanceResponse]);
 
+  const { data: casteCatalogResponse } = useQuery({
+    queryKey: ['courses', 'castes-catalog'],
+    queryFn: async () => courseAPI.listCastes(),
+    staleTime: 60_000,
+    enabled: Boolean(admission?.reservation?.casteId || admission?.reservation?.categoryId),
+  });
+
+  const { categoryName, casteName } = useMemo(() => {
+    const catalog = parseCasteCatalogResponse(casteCatalogResponse);
+    const catId = String(admission?.reservation?.categoryId || '').trim();
+    const casteId = String(admission?.reservation?.casteId || '').trim();
+    const matchedCategory = catId
+      ? catalog.categories.find((c) => String(c.id).trim() === catId)
+      : undefined;
+    const matchedCaste = casteId
+      ? catalog.castes.find((c) => String(c.id).trim() === casteId)
+      : undefined;
+    return {
+      categoryName: matchedCategory?.name || admission?.reservation?.general || undefined,
+      casteName: matchedCaste?.name || undefined,
+    };
+  }, [casteCatalogResponse, admission?.reservation?.categoryId, admission?.reservation?.casteId, admission?.reservation?.general]);
+
   const admitCardPrintStudent = useMemo(() => {
     if (!admission) return null;
     const courseName =
@@ -1068,6 +1092,9 @@ export default function AdmissionDetailPage() {
           collegeName={collegeName}
           courseName={courseName}
           branchName={branchName}
+          categoryName={categoryName}
+          casteName={casteName}
+          reference1={resolvedReference1}
           studentProfileRegistrationEntries={studentProfileRegistrationEntries}
           courseQuotaRegistrationEntries={courseQuotaRegistrationEntries}
           revealedAadhaars={revealedAadhaars}
